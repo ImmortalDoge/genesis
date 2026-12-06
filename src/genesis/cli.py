@@ -9,6 +9,8 @@ from pathlib import Path
 from genesis.config import EventSpec, SimConfig
 from genesis.experiments import (
     execute_single_run,
+    run_b1_ablation,
+    run_b2_behavior_sweep,
     run_benchmarks,
     run_e1_calibration,
     run_e1_extinction_boundary,
@@ -89,6 +91,10 @@ def _cmd_experiment(args: argparse.Namespace) -> None:
         rep = run_e3_prime_drought_deep(out_dir, seeds=seeds, **kw)
     elif args.exp == "e4":
         rep = run_e4_order_sensitivity(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
+    elif args.exp == "b1_ablation":
+        rep = run_b1_ablation(out_dir, seeds=seeds, **kw)
+    elif args.exp == "b2_behavior":
+        rep = run_b2_behavior_sweep(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
     else:
         raise ValueError(f"Unknown experiment: {args.exp}")
     print(json.dumps(rep, indent=2, ensure_ascii=False))
@@ -156,8 +162,11 @@ def main(argv: list[str] | None = None) -> None:
     p_bench.add_argument("--ticks", type=int, default=100)
     p_bench.set_defaults(func=_cmd_benchmark)
 
-    p_exp = sub.add_parser("experiment", help="Run E1, E1_boundary, E2, E2_prime, E3, E3_prime, or E4")
-    p_exp.add_argument("exp", choices=["e1", "e1_boundary", "e2", "e2_prime", "e3", "e3_prime", "e4"])
+    p_exp = sub.add_parser("experiment", help="Run E1..E4, E2', E3', B1_ablation, or B2_behavior")
+    p_exp.add_argument(
+        "exp",
+        choices=["e1", "e1_boundary", "e2", "e2_prime", "e3", "e3_prime", "e4", "b1_ablation", "b2_behavior"],
+    )
     p_exp.add_argument("--out", type=str, required=True)
     p_exp.add_argument("--n-seeds", type=int, default=None)
     p_exp.add_argument("--seed-start", type=int, default=0)

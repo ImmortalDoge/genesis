@@ -199,3 +199,89 @@ def plot_e4_tost(e4_manifest: str | Path, out_png: str | Path) -> Path:
     fig.savefig(out, dpi=140)
     plt.close(fig)
     return out
+
+
+def plot_b1_ablation(b1_manifest: str | Path, out_png: str | Path) -> Path:
+    """Plot B1 single-factor ablation + high-storage counterfactual."""
+    d = _load(b1_manifest)
+    rows = d["summary"]
+    labels = [r["label"].replace("_", "\n") for r in rows]
+    ext = [r["extinction_rate"] * 100.0 for r in rows]
+    emax = [r["median_e_max_tick400"] for r in rows]
+    minp = [r["median_min_pop_shock"] for r in rows]
+
+    fig, axes = plt.subplots(1, 3, figsize=(15.5, 4.8))
+    x = np.arange(len(rows))
+
+    axes[0].bar(x, ext, color=["tab:red" if v > 20 else "tab:blue" for v in ext])
+    axes[0].set_xticks(x, labels, fontsize=7.5)
+    axes[0].set_ylabel("Вымирание (%)")
+    axes[0].set_ylim(0, 108)
+    axes[0].set_title("Доля вымерших миров при глоб. засухе")
+    axes[0].grid(axis="y", alpha=0.3)
+
+    axes[1].bar(x, emax, color="tab:green")
+    axes[1].set_xticks(x, labels, fontsize=7.5)
+    axes[1].set_ylabel("E_max (ед. энергии)")
+    axes[1].set_title("Физический E_max на тике 400 (до шока)")
+    axes[1].grid(axis="y", alpha=0.3)
+
+    axes[2].bar(x, minp, color="tab:purple")
+    axes[2].set_xticks(x, labels, fontsize=7.5)
+    axes[2].set_ylabel("Агенты (медиана)")
+    axes[2].set_title("Мин. численность во время глоб. засухи")
+    axes[2].grid(axis="y", alpha=0.3)
+
+    fig.suptitle(f"B1: Пофакторная абляция и контрфактуал высокого storage ({d['model_id']}, сиды {d['seeds'][0]}..{d['seeds'][-1]})")
+    fig.tight_layout()
+    out = Path(out_png)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=140)
+    plt.close(fig)
+    return out
+
+
+def plot_b2_behavior_sweep(b2_manifest: str | Path, out_png: str | Path) -> Path:
+    """Plot B2 sensitivity of phenotypes & action shares across H_plan, k_patch, p_straight, u_explore_max."""
+    d = _load(b2_manifest)
+    rows = d["summary"]
+    params = ["h_plan", "k_patch", "p_straight", "u_explore_max"]
+
+    fig, axes = plt.subplots(2, 4, figsize=(15, 7.2))
+    for col, pname in enumerate(params):
+        sub = [r for r in rows if r["param"] == pname]
+        xs = [str(r["val"]) for r in sub]
+
+        # Top row: physical E_max, R_cont, mobility
+        ax_top = axes[0, col]
+        ax_top.plot(xs, [r["median_e_max"] for r in sub], "o-", label="E_max / 10" if False else "E_max (ед.)")
+        ax_top.set_title(pname)
+        ax_top.set_ylabel("E_max (ед.)" if col == 0 else "")
+        ax_top.grid(alpha=0.3)
+        ax_t2 = ax_top.twinx()
+        ax_t2.plot(xs, [r["median_r_cont"] for r in sub], "s--", color="tab:orange", label="R_cont (кл.)")
+        ax_t2.plot(xs, [r["median_mob"] for r in sub], "^:", color="tab:green", label="mobility")
+        if col == 3:
+            ax_top.legend(loc="upper left", fontsize=7)
+            ax_t2.legend(loc="lower right", fontsize=7)
+
+        # Bottom row: action shares & median pop
+        ax_bot = axes[1, col]
+        ax_bot.plot(xs, [r["median_forage_share"] for r in sub], "o-", label="FORAGE")
+        ax_bot.plot(xs, [r["median_move_share"] for r in sub], "s-", label="MOVE")
+        ax_bot.plot(xs, [r["median_rest_share"] for r in sub], "^-", label="REST")
+        ax_bot.axhline(0.60, color="red", linestyle="--", linewidth=0.8)
+        ax_bot.set_ylim(0, 0.72)
+        ax_bot.set_xlabel(pname)
+        ax_bot.set_ylabel("Доля действий" if col == 0 else "")
+        ax_bot.grid(alpha=0.3)
+        if col == 3:
+            ax_bot.legend(fontsize=7)
+
+    fig.suptitle(f"B2: Чувствительность фенотипов и долей действий к параметрам Utility AI ({d['model_id']}, сиды {d['seeds'][0]}..{d['seeds'][-1]})")
+    fig.tight_layout()
+    out = Path(out_png)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=140)
+    plt.close(fig)
+    return out
