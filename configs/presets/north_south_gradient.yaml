@@ -1,0 +1,20 @@
+sim_seed: 0
+horizon: 2000
+activation_order: random
+r_multiplier: 1.0
+map:
+  width: 64
+  height: 64
+  preset: north_south_gradient
+  map_seed: 42
+season:
+  amplitude: 0.75
+  period: 100
+  s_min: 0.1
+  epsilon: 0.05
+population:
+  initial_count: 200
+  init_energy_frac: 0.6
+  init_max_age: 60
+  pool_capacity: 20000
+events: []

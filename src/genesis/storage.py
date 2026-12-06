@@ -1,0 +1,340 @@
+"""Compressed snapshots (.npz + .json), manifests, and CSV metrics storage."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import platform
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import numba
+import numpy as np
+import scipy
+
+from genesis import MODEL_ID, SCHEMA_VERSION
+from genesis.config import SimConfig
+from genesis.core.genetics import GENE_NAMES
+from genesis.core.rng import rng_states_from_json_strings, rng_states_to_json_strings
+from genesis.core.state import (
+    EnergyLedger,
+    FoodLedger,
+    TickStats,
+    WorldState,
+    compute_state_hash,
+)
+from genesis.worldgen.presets import generate_preset_map
+
+
+class IncompatibleSnapshotError(ValueError):
+    """Raised when loading a snapshot with a mismatched schema_version."""
+
+
+def save_snapshot(state: WorldState, prefix: str | Path) -> tuple[Path, Path, str]:
+    """Save complete WorldState to `<prefix>.npz` (compressed) and `<prefix>.json`.
+
+    Returns (npz_path, json_path, state_hash_sha256).
+    """
+    p = Path(prefix)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    npz_path = Path(f"{p}.npz")
+    json_path = Path(f"{p}.json")
+
+    state_hash = compute_state_hash(state)
+
+    np.savez_compressed(
+        npz_path,
+        biome_id=state.biome_id,
+        food=state.food,
+        k_eff=state.k_eff,
+        r_eff=state.r_eff,
+        agent_count=state.agent_count,
+        agent_id=state.agent_id,
+        alive=state.alive,
+        x=state.x,
+        y=state.y,
+        energy=state.energy,
+        age=state.age,
+        last_action=state.last_action,
+        heading=state.heading,
+        mem_x=state.mem_x,
+        mem_y=state.mem_y,
+        mem_food=state.mem_food,
+        mem_tick=state.mem_tick,
+        genome=state.genome,
+        lineage_id=state.lineage_id,
+        parent_id=state.parent_id,
+        generation=state.generation,
+        birth_tick=state.birth_tick,
+        birth_x=state.birth_x,
+        birth_y=state.birth_y,
+        birth_biome=state.birth_biome,
+        free_slots=state.free_slots,
+        rng_states=state.rng_states,
+    )
+
+    meta = {
+        "schema_version": SCHEMA_VERSION,
+        "model_id": MODEL_ID,
+        "tick": int(state.tick),
+        "n_free": int(state.n_free),
+        "n_alive": int(state.n_alive),
+        "next_agent_id": int(state.next_agent_id),
+        "initial_food_total": float(state.initial_food_total),
+        "config": state.config.to_dict(),
+        "rng_states": rng_states_to_json_strings(state.rng_states),
+        "applied_one_shot_events": list(state.applied_one_shot_events),
+        "food_ledger": state.food_ledger.__dict__,
+        "energy_ledger": state.energy_ledger.__dict__,
+        "state_hash_sha256": state_hash,
+    }
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=2, ensure_ascii=False)
+
+    return npz_path, json_path, state_hash
+
+
+def load_snapshot(prefix: str | Path) -> WorldState:
+    """Load complete WorldState from `<prefix>.npz` and `<prefix>.json`."""
+    p = Path(prefix)
+    npz_path = Path(f"{p}.npz")
+    json_path = Path(f"{p}.json")
+
+    with open(json_path, "r", encoding="utf-8") as f:
+        meta = json.load(f)
+
+    ver = meta.get("schema_version")
+    if ver != SCHEMA_VERSION:
+        raise IncompatibleSnapshotError(
+            f"Snapshot schema_version {ver!r} != current {SCHEMA_VERSION!r}."
+        )
+
+    cfg = SimConfig.from_dict(meta["config"])
+    map_data = generate_preset_map(cfg.map, r_multiplier=cfg.r_multiplier)
+
+    with np.load(npz_path) as data:
+        rng_npz = data["rng_states"].astype(np.uint64).copy()
+        rng_json = rng_states_from_json_strings(meta["rng_states"])
+        if not np.array_equal(rng_npz, rng_json):
+            raise ValueError("Snapshot RNG state mismatch between .npz and .json!")
+
+        state = WorldState(
+            config=cfg,
+            tick=int(meta["tick"]),
+            width=map_data.width,
+            height=map_data.height,
+            biome_id=data["biome_id"].copy(),
+            k_base=map_data.k_base,
+            r_base=map_data.r_base,
+            max_density=map_data.max_density,
+            move_cost_mult=map_data.move_cost_mult,
+            passable=map_data.passable,
+            food=data["food"].copy(),
+            k_eff=data["k_eff"].copy(),
+            r_eff=data["r_eff"].copy(),
+            agent_count=data["agent_count"].copy(),
+            agent_id=data["agent_id"].copy(),
+            alive=data["alive"].copy(),
+            x=data["x"].copy(),
+            y=data["y"].copy(),
+            energy=data["energy"].copy(),
+            age=data["age"].copy(),
+            last_action=data["last_action"].copy(),
+            heading=data["heading"].copy(),
+            mem_x=data["mem_x"].copy(),
+            mem_y=data["mem_y"].copy(),
+            mem_food=data["mem_food"].copy(),
+            mem_tick=data["mem_tick"].copy(),
+            genome=data["genome"].copy(),
+            lineage_id=data["lineage_id"].copy(),
+            parent_id=data["parent_id"].copy(),
+            generation=data["generation"].copy(),
+            birth_tick=data["birth_tick"].copy(),
+            birth_x=data["birth_x"].copy(),
+            birth_y=data["birth_y"].copy(),
+            birth_biome=data["birth_biome"].copy(),
+            free_slots=data["free_slots"].copy(),
+            n_free=int(meta["n_free"]),
+            n_alive=int(meta["n_alive"]),
+            next_agent_id=int(meta["next_agent_id"]),
+            rng_states=rng_npz,
+            food_ledger=FoodLedger(**meta["food_ledger"]),
+            energy_ledger=EnergyLedger(**meta["energy_ledger"]),
+            applied_one_shot_events=list(meta.get("applied_one_shot_events", [])),
+            initial_food_total=float(meta["initial_food_total"]),
+        )
+
+    expected_hash = meta.get("state_hash_sha256")
+    actual_hash = compute_state_hash(state)
+    if expected_hash is not None and actual_hash != expected_hash:
+        raise ValueError(
+            f"Loaded snapshot hash mismatch: expected {expected_hash}, got {actual_hash}."
+        )
+    return state
+
+
+def get_git_commit() -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out or "unknown"
+    except Exception:
+        return "not-a-git-repo"
+
+
+def file_sha256(path: str | Path) -> str | None:
+    p = Path(path)
+    if not p.is_file():
+        return None
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def runtime_env_info() -> dict[str, str]:
+    return {
+        "python": platform.python_version(),
+        "numpy": np.__version__,
+        "numba": numba.__version__,
+        "scipy": scipy.__version__,
+        "platform": f"{sys.platform}-{platform.machine()}",
+    }
+
+
+def build_run_manifest(
+    experiment_id: str,
+    branch_name: str,
+    config: SimConfig,
+    parent_snapshot_id: str | None = None,
+    parent_snapshot_sha256: str | None = None,
+    lockfile_path: str | Path = "requirements.lock",
+) -> dict[str, Any]:
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "model_id": MODEL_ID,
+        "experiment_id": experiment_id,
+        "branch_name": branch_name,
+        "parent_snapshot_id": parent_snapshot_id,
+        "parent_snapshot_sha256": parent_snapshot_sha256,
+        "git_commit": get_git_commit(),
+        "lockfile_sha256": file_sha256(lockfile_path),
+        "env": runtime_env_info(),
+        "seeds": {
+            "map_seed": config.map.map_seed,
+            "sim_seed": config.sim_seed,
+        },
+        "horizon": config.horizon,
+        "config_hash_sha256": config.config_hash_sha256(),
+        "config_path": "config.yaml",
+        "interventions": [
+            {
+                "id": ev.id,
+                "type": ev.type,
+                "start_tick": ev.start_tick,
+                "duration": ev.duration,
+                "region": ev.region,
+                "params": ev.params,
+            }
+            for ev in config.events
+        ],
+        "artifacts": {
+            "metrics": "metrics.csv",
+            "chronicle": "chronicle.jsonl",
+        },
+        "result": {
+            "status": "running",
+            "final_tick": 0,
+            "extinct": False,
+            "extinction_tick": None,
+        },
+        "limitations": [
+            "asexual reproduction (v0.1a)",
+            "fixed utility weights",
+            "no spatial climate shift ΔT",
+        ],
+    }
+
+
+def save_json(data: dict[str, Any], path: str | Path) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+
+
+METRICS_COLUMNS: tuple[str, ...] = (
+    "tick",
+    "n_alive",
+    "births",
+    "deaths_starvation",
+    "deaths_age",
+    "act_forage",
+    "act_move",
+    "act_reproduce",
+    "act_rest",
+    "total_food",
+    "total_energy",
+    "mean_energy",
+    "mean_age",
+    "mean_generation",
+    "death_age_sum",
+    "active_lineages",
+    "regen",
+    "harvested",
+    "cap_clip_loss",
+    "shock_loss",
+    *[f"mean_{name}" for name in GENE_NAMES],
+    *[f"std_{name}" for name in GENE_NAMES],
+)
+
+
+def extract_metrics_row(state: WorldState, stats: TickStats) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "tick": stats.tick,
+        "n_alive": stats.n_alive,
+        "births": stats.births,
+        "deaths_starvation": stats.deaths_starvation,
+        "deaths_age": stats.deaths_age,
+        "act_forage": stats.act_forage,
+        "act_move": stats.act_move,
+        "act_reproduce": stats.act_reproduce,
+        "act_rest": stats.act_rest,
+        "total_food": round(stats.total_food, 6),
+        "total_energy": round(stats.total_energy, 6),
+        "mean_energy": round(stats.mean_energy, 6),
+        "mean_age": round(stats.mean_age, 4),
+        "mean_generation": round(stats.mean_generation, 4),
+        "death_age_sum": stats.death_age_sum,
+        "active_lineages": stats.active_lineages,
+        "regen": round(state.food_ledger.tick_regen, 6),
+        "harvested": round(state.food_ledger.tick_harvested, 6),
+        "cap_clip_loss": round(state.food_ledger.tick_cap_clip_loss, 6),
+        "shock_loss": round(state.food_ledger.tick_shock_loss, 6),
+    }
+    if state.n_alive > 0:
+        g = state.genome[state.alive]
+        means = np.mean(g, axis=0)
+        stds = np.std(g, axis=0)
+        for k, name in enumerate(GENE_NAMES):
+            row[f"mean_{name}"] = round(float(means[k]), 6)
+            row[f"std_{name}"] = round(float(stds[k]), 6)
+    else:
+        for name in GENE_NAMES:
+            row[f"mean_{name}"] = ""
+            row[f"std_{name}"] = ""
+    return row
+
+
+def write_metrics_csv(rows: list[dict[str, Any]], path: str | Path) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=METRICS_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)

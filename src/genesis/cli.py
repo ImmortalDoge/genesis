@@ -1,0 +1,179 @@
+"""CLI entry point for Genesis Epoch 1 v0.1a."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from genesis.config import EventSpec, SimConfig
+from genesis.experiments import (
+    execute_single_run,
+    run_benchmarks,
+    run_e1_calibration,
+    run_e1_extinction_boundary,
+    run_e2_prime_gradient,
+    run_e2_selection,
+    run_e3_drought,
+    run_e3_prime_drought_deep,
+    run_e4_order_sensitivity,
+)
+
+
+def _cmd_run(args: argparse.Namespace) -> None:
+    cfg = SimConfig.from_yaml(args.config) if args.config else SimConfig()
+    if args.seed is not None:
+        cfg.sim_seed = args.seed
+    if args.ticks is not None:
+        cfg.horizon = args.ticks
+    snaps = [int(x) for x in args.snapshot_at] if args.snapshot_at else None
+    out_dir = Path(args.out)
+    state, rows, manifest = execute_single_run(
+        cfg,
+        run_dir=out_dir,
+        experiment_id=out_dir.name,
+        snapshot_ticks=snaps,
+    )
+    print(
+        f"Done: tick={state.tick}, n_alive={state.n_alive}, "
+        f"food={state.total_food():.1f}, out={out_dir}"
+    )
+
+
+def _cmd_branch(args: argparse.Namespace) -> None:
+    cfg = SimConfig.from_yaml(args.config) if args.config else SimConfig()
+    if args.ticks is not None:
+        cfg.horizon = args.ticks
+    if args.drought:
+        cfg.events.append(
+            EventSpec(
+                id="drought_branch",
+                type="drought",
+                start_tick=args.drought_start,
+                duration=args.drought_duration,
+                region={"kind": "circle", "cx": 18, "cy": 32, "radius": 10},
+                params={"m_r": 0.3, "m_K": 0.6},
+            )
+        )
+    out_dir = Path(args.out)
+    state, _, _ = execute_single_run(
+        cfg,
+        run_dir=out_dir,
+        experiment_id=out_dir.name,
+        branch_name=args.name,
+        parent_snapshot_prefix=args.parent_snapshot,
+    )
+    print(f"Branch '{args.name}' finished: tick={state.tick}, n_alive={state.n_alive}, out={out_dir}")
+
+
+def _cmd_benchmark(args: argparse.Namespace) -> None:
+    res = run_benchmarks(ticks=args.ticks)
+    print(json.dumps(res, indent=2))
+
+
+def _cmd_experiment(args: argparse.Namespace) -> None:
+    out_dir = Path(args.out)
+    seeds = list(range(args.seed_start, args.seed_start + args.n_seeds)) if args.n_seeds else None
+    kw = {"cpu_frac": args.max_cpu_frac, "max_ram_gb": args.max_ram_gb}
+    if args.exp == "e1":
+        rep = run_e1_calibration(out_dir, seeds=seeds, horizon=args.ticks or 1000, **kw)
+    elif args.exp == "e1_boundary":
+        rep = run_e1_extinction_boundary(out_dir, seeds=seeds, horizon=args.ticks or 1000, **kw)
+    elif args.exp == "e2":
+        rep = run_e2_selection(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
+    elif args.exp == "e2_prime":
+        rep = run_e2_prime_gradient(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
+    elif args.exp == "e3":
+        rep = run_e3_drought(out_dir, seeds=seeds, **kw)
+    elif args.exp == "e3_prime":
+        rep = run_e3_prime_drought_deep(out_dir, seeds=seeds, **kw)
+    elif args.exp == "e4":
+        rep = run_e4_order_sensitivity(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
+    else:
+        raise ValueError(f"Unknown experiment: {args.exp}")
+    print(json.dumps(rep, indent=2, ensure_ascii=False))
+
+
+def _cmd_plot(args: argparse.Namespace) -> None:
+    import csv
+
+    import matplotlib.pyplot as plt
+
+    csv_path = Path(args.run_dir) / "metrics.csv"
+    ticks, pop, food, g_v, g_s, g_m = [], [], [], [], [], []
+    with open(csv_path, "r", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            ticks.append(int(row["tick"]))
+            pop.append(int(row["n_alive"]))
+            food.append(float(row["total_food"]))
+            g_v.append(float(row["mean_vision"]) if row["mean_vision"] else float("nan"))
+            g_s.append(float(row["mean_storage"]) if row["mean_storage"] else float("nan"))
+            g_m.append(float(row["mean_mobility"]) if row["mean_mobility"] else float("nan"))
+
+    fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
+    axes[0].plot(ticks, pop, label="Population")
+    axes[0].set_ylabel("Agents")
+    axes[0].legend()
+    axes[1].plot(ticks, food, color="green", label="Total Food")
+    axes[1].set_ylabel("Food")
+    axes[1].legend()
+    axes[2].plot(ticks, g_v, label="vision")
+    axes[2].plot(ticks, g_s, label="storage")
+    axes[2].plot(ticks, g_m, label="mobility")
+    axes[2].set_ylabel("Mean Gene")
+    axes[2].set_xlabel("Tick")
+    axes[2].legend()
+    fig.tight_layout()
+    out_png = Path(args.out) if args.out else Path(args.run_dir) / "summary.png"
+    fig.savefig(out_png, dpi=140)
+    print(f"Saved plot to {out_png}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="genesis", description="Genesis Epoch 1 v0.1a CLI")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_run = sub.add_parser("run", help="Execute a single simulation run")
+    p_run.add_argument("--config", type=str, default=None)
+    p_run.add_argument("--seed", type=int, default=None)
+    p_run.add_argument("--ticks", type=int, default=None)
+    p_run.add_argument("--snapshot-at", nargs="*", default=[])
+    p_run.add_argument("--out", type=str, required=True)
+    p_run.set_defaults(func=_cmd_run)
+
+    p_br = sub.add_parser("branch", help="Fork a branch from a saved snapshot")
+    p_br.add_argument("--parent-snapshot", type=str, required=True)
+    p_br.add_argument("--config", type=str, default=None)
+    p_br.add_argument("--name", type=str, default="branch")
+    p_br.add_argument("--ticks", type=int, default=None)
+    p_br.add_argument("--drought", action="store_true")
+    p_br.add_argument("--drought-start", type=int, default=401)
+    p_br.add_argument("--drought-duration", type=int, default=150)
+    p_br.add_argument("--out", type=str, required=True)
+    p_br.set_defaults(func=_cmd_branch)
+
+    p_bench = sub.add_parser("benchmark", help="Run 100 / 1000 / 10000 agent benchmarks")
+    p_bench.add_argument("--ticks", type=int, default=100)
+    p_bench.set_defaults(func=_cmd_benchmark)
+
+    p_exp = sub.add_parser("experiment", help="Run E1, E1_boundary, E2, E2_prime, E3, E3_prime, or E4")
+    p_exp.add_argument("exp", choices=["e1", "e1_boundary", "e2", "e2_prime", "e3", "e3_prime", "e4"])
+    p_exp.add_argument("--out", type=str, required=True)
+    p_exp.add_argument("--n-seeds", type=int, default=None)
+    p_exp.add_argument("--seed-start", type=int, default=0)
+    p_exp.add_argument("--ticks", type=int, default=None)
+    p_exp.add_argument("--max-cpu-frac", type=float, default=0.8)
+    p_exp.add_argument("--max-ram-gb", type=float, default=8.0)
+    p_exp.set_defaults(func=_cmd_experiment)
+
+    p_plot = sub.add_parser("plot", help="Plot summary PNG from a run directory")
+    p_plot.add_argument("run_dir", type=str)
+    p_plot.add_argument("--out", type=str, default=None)
+    p_plot.set_defaults(func=_cmd_plot)
+
+    parsed = parser.parse_args(argv)
+    parsed.func(parsed)
+
+
+if __name__ == "__main__":
+    main()

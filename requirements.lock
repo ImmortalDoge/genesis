@@ -1,0 +1,21 @@
+contourpy==1.4.0
+cycler==0.12.1
+fonttools==4.69.1
+# Editable install with no version control (genesis==0.1.0a0)
+-e /data/Learning/personal/main_projects/genesis
+iniconfig==2.3.1
+kiwisolver==1.5.1
+llvmlite==0.50.0
+matplotlib==3.11.2
+numba==0.68.1
+numpy==2.5.5
+packaging==26.4
+pillow==13.0.0
+pluggy==1.7.0
+Pygments==2.21.0
+pyparsing==3.3.3
+pytest==9.2.0
+python-dateutil==4.0.0
+PyYAML==6.0.4
+scipy==1.18.1
+tzdata==2026.6

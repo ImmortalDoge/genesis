@@ -1,0 +1,684 @@
+"""Main @njit simulation engine: aging, metabolism, ordered actions, ledgers, and run loop."""
+
+from __future__ import annotations
+
+import math
+
+import numba as nb
+import numpy as np
+
+from genesis.core.chronicle import Chronicle
+from genesis.core.decision import evaluate_agent_decision
+from genesis.core.environment import step_environment_kernel
+from genesis.core.genetics import (
+    GENE_MOBILITY,
+    GENE_STORAGE,
+    GENE_VISION,
+    energy_max_from_gene,
+    harvest_rate_from_gene,
+    metabolism_from_genes,
+    move_base_from_gene,
+    mutate_genome_into,
+)
+from genesis.core.rng import RNG_AGENTS, RNG_ORDER, rng_randint, rng_shuffle_int32, rng_uniform
+from genesis.core.state import (
+    ACTION_FORAGE,
+    ACTION_MOVE,
+    ACTION_NONE,
+    ACTION_REPRODUCE,
+    ACTION_REST,
+    DX_8,
+    DY_8,
+    TickStats,
+    WorldState,
+    heap_pop_min,
+    heap_push,
+)
+from genesis.events import EventEngine
+
+
+@nb.njit(fastmath=False, parallel=False)
+def _step_aging_and_metabolism_kernel(
+    alive: np.ndarray,
+    x: np.ndarray,
+    y: np.ndarray,
+    energy: np.ndarray,
+    age: np.ndarray,
+    last_action: np.ndarray,
+    genome: np.ndarray,
+    agent_count: np.ndarray,
+    free_slots: np.ndarray,
+    n_free: int,
+    n_alive: int,
+    rng_states: np.ndarray,
+    # Genetics params
+    m0: float,
+    c_v: float,
+    c_s: float,
+    r_min: float,
+    r_span: float,
+    e_max_min: float,
+    e_max_span: float,
+    rest_discount: float,
+    # Lifecycle params
+    senescence_age: int,
+    hard_max_age: int,
+    gompertz_b: float,
+    gompertz_gamma: float,
+    metabolism_enabled: bool,
+    # Pre-sorted alive slots by id (so Gompertz RNG draws are independent of slot layout!)
+    sorted_alive: np.ndarray,
+    n_sorted: int,
+) -> tuple[int, int, int, int, int, float, float]:
+    """Increment age, burn metabolism, apply starvation and Gompertz mortality.
+
+    Returns (n_free, n_alive, deaths_starv, deaths_age, death_age_sum, metabolism_burn, death_loss).
+    """
+    deaths_starv = 0
+    deaths_age = 0
+    death_age_sum = 0
+    metabolism_burn = 0.0
+    death_loss = 0.0
+
+    for idx in range(n_sorted):
+        slot = int(sorted_alive[idx])
+        if not alive[slot]:
+            continue
+
+        a = int(age[slot]) + 1
+        age[slot] = np.int32(a)
+
+        if metabolism_enabled:
+            cost = metabolism_from_genes(
+                genome[slot, GENE_VISION],
+                genome[slot, GENE_STORAGE],
+                m0,
+                c_v,
+                c_s,
+                r_min,
+                r_span,
+                e_max_min,
+                e_max_span,
+            )
+            if last_action[slot] == ACTION_REST:
+                cost *= rest_discount
+
+            e = energy[slot]
+            if e <= cost:
+                # Starvation before action phase: burn exact available energy, leave 0.0
+                metabolism_burn += e
+                energy[slot] = 0.0
+                alive[slot] = False
+                agent_count[y[slot], x[slot]] -= 1
+                n_alive -= 1
+                n_free = heap_push(free_slots, n_free, slot)
+                deaths_starv += 1
+                death_age_sum += a
+                continue
+            else:
+                energy[slot] = e - cost
+                metabolism_burn += cost
+
+        # Gompertz age mortality (disabled when metabolism_enabled=False for fixed-pop benchmark)
+        if metabolism_enabled:
+            dies_age = False
+            if a >= hard_max_age:
+                dies_age = True
+            elif a >= senescence_age:
+                p_death = gompertz_b * math.exp(gompertz_gamma * (a - senescence_age))
+                if p_death >= 1.0 or rng_uniform(rng_states, RNG_AGENTS) < p_death:
+                    dies_age = True
+
+            if dies_age:
+                death_loss += energy[slot]
+                energy[slot] = 0.0
+                alive[slot] = False
+                agent_count[y[slot], x[slot]] -= 1
+                n_alive -= 1
+                n_free = heap_push(free_slots, n_free, slot)
+                deaths_age += 1
+                death_age_sum += a
+
+    return n_free, n_alive, deaths_starv, deaths_age, death_age_sum, metabolism_burn, death_loss
+
+
+@nb.njit(fastmath=False, parallel=False)
+def _step_agents_kernel(
+    order: np.ndarray,
+    n_order: int,
+    tick: int,
+    width: int,
+    height: int,
+    biome_id: np.ndarray,
+    food: np.ndarray,
+    passable: np.ndarray,
+    agent_count: np.ndarray,
+    max_density: np.ndarray,
+    move_cost_mult: np.ndarray,
+    # Agent SoA
+    agent_id: np.ndarray,
+    alive: np.ndarray,
+    x: np.ndarray,
+    y: np.ndarray,
+    energy: np.ndarray,
+    age: np.ndarray,
+    last_action: np.ndarray,
+    heading: np.ndarray,
+    mem_x: np.ndarray,
+    mem_y: np.ndarray,
+    mem_food: np.ndarray,
+    mem_tick: np.ndarray,
+    genome: np.ndarray,
+    lineage_id: np.ndarray,
+    parent_id: np.ndarray,
+    generation: np.ndarray,
+    birth_tick: np.ndarray,
+    birth_x: np.ndarray,
+    birth_y: np.ndarray,
+    birth_biome: np.ndarray,
+    free_slots: np.ndarray,
+    n_free: int,
+    n_alive: int,
+    next_agent_id: int,
+    rng_states: np.ndarray,
+    # Genetics params
+    r_min: float,
+    r_span: float,
+    e_max_min: float,
+    e_max_span: float,
+    move_base_max: float,
+    move_base_span: float,
+    harvest_max: float,
+    harvest_span: float,
+    conv_eff: float,
+    p_mut: float,
+    sigma_mut: float,
+    # Lifecycle params
+    maturity_age: int,
+    e_repro_threshold: float,
+    phi_child: float,
+    e_overhead: float,
+    metabolism_enabled: bool,
+    # Decision params
+    h_plan: int,
+    k_patch: float,
+    e_ref: float,
+    w_f: float,
+    w_m: float,
+    w_r: float,
+    w_rest: float,
+    w_crowd: float,
+    w_dist: float,
+    margin: float,
+    u_explore_max: float,
+    p_straight: float,
+    lambda_mem: float,
+    f_mem_min: float,
+) -> tuple[int, int, int, int, int, int, int, int, float, float, float, float, float, bool]:
+    """Execute Utility AI decisions sequentially in `order` inside @njit."""
+    cap = alive.shape[0]
+    births = 0
+    act_forage = 0
+    act_move = 0
+    act_reproduce = 0
+    act_rest = 0
+    harvested_food = 0.0
+    harvested_energy = 0.0
+    assimilation_loss = 0.0
+    move_burn = 0.0
+    repro_overhead_total = 0.0
+    pool_full_hit = False
+
+    free_nb_x = np.empty(8, dtype=np.int16)
+    free_nb_y = np.empty(8, dtype=np.int16)
+
+    for idx in range(n_order):
+        slot = int(order[idx])
+        if not alive[slot]:
+            continue
+
+        action, move_dir, _, _, _, _, pool_blocked = evaluate_agent_decision(
+            slot,
+            tick,
+            width,
+            height,
+            food,
+            passable,
+            agent_count,
+            max_density,
+            move_cost_mult,
+            x,
+            y,
+            energy,
+            age,
+            heading,
+            mem_x,
+            mem_y,
+            mem_food,
+            mem_tick,
+            genome,
+            n_alive,
+            cap,
+            rng_states,
+            r_min,
+            r_span,
+            e_max_min,
+            e_max_span,
+            move_base_max,
+            move_base_span,
+            harvest_max,
+            harvest_span,
+            conv_eff,
+            maturity_age,
+            e_repro_threshold,
+            e_overhead,
+            h_plan,
+            k_patch,
+            e_ref,
+            w_f,
+            w_m,
+            w_r,
+            w_rest,
+            w_crowd,
+            w_dist,
+            margin,
+            u_explore_max,
+            p_straight,
+            lambda_mem,
+            f_mem_min,
+            True,
+        )
+        if pool_blocked:
+            pool_full_hit = True
+
+        # In fixed-population stress benchmark (metabolism_enabled=False), suppress reproduction
+        if not metabolism_enabled and action == ACTION_REPRODUCE:
+            action = ACTION_REST
+
+        ax = int(x[slot])
+        ay = int(y[slot])
+
+        if action == ACTION_FORAGE:
+            e_max = energy_max_from_gene(genome[slot, GENE_STORAGE], e_max_min, e_max_span)
+            h_rate = harvest_rate_from_gene(genome[slot, GENE_MOBILITY], harvest_max, harvest_span)
+            room_food = (e_max - energy[slot]) / conv_eff
+            if room_food < 0.0:
+                room_food = 0.0
+            amt = food[ay, ax]
+            if h_rate < amt:
+                amt = h_rate
+            if room_food < amt:
+                amt = room_food
+            if amt > 0.0:
+                food[ay, ax] -= amt
+                if food[ay, ax] < 0.0:
+                    food[ay, ax] = 0.0
+                gain = conv_eff * amt
+                energy[slot] += gain
+                if energy[slot] > e_max:
+                    energy[slot] = e_max
+                harvested_food += amt
+                harvested_energy += gain
+                assimilation_loss += (1.0 - conv_eff) * amt
+            last_action[slot] = ACTION_FORAGE
+            act_forage += 1
+
+        elif action == ACTION_MOVE:
+            nx = ax + int(DX_8[move_dir])
+            ny = ay + int(DY_8[move_dir])
+            move_base = move_base_from_gene(genome[slot, GENE_MOBILITY], move_base_max, move_base_span)
+            cost = move_base * move_cost_mult[ny, nx]
+            if metabolism_enabled:
+                energy[slot] -= cost
+                move_burn += cost
+            agent_count[ay, ax] -= 1
+            agent_count[ny, nx] += 1
+            x[slot] = np.int16(nx)
+            y[slot] = np.int16(ny)
+            heading[slot] = np.int8(move_dir)
+            last_action[slot] = ACTION_MOVE
+            act_move += 1
+
+        elif action == ACTION_REPRODUCE:
+            # Determine birth cell: current cell if free, else random free passable neighbor
+            bx = -1
+            by = -1
+            if agent_count[ay, ax] < max_density[ay, ax]:
+                bx = ax
+                by = ay
+            else:
+                n_nb = 0
+                for d in range(8):
+                    nx = ax + int(DX_8[d])
+                    ny = ay + int(DY_8[d])
+                    if 0 <= nx < width and 0 <= ny < height:
+                        if passable[ny, nx] and agent_count[ny, nx] < max_density[ny, nx]:
+                            free_nb_x[n_nb] = np.int16(nx)
+                            free_nb_y[n_nb] = np.int16(ny)
+                            n_nb += 1
+                if n_nb > 0:
+                    pick = rng_randint(rng_states, RNG_AGENTS, 0, n_nb)
+                    bx = int(free_nb_x[pick])
+                    by = int(free_nb_y[pick])
+
+            if bx >= 0 and n_free > 0:
+                c_slot, n_free = heap_pop_min(free_slots, n_free)
+                cid = next_agent_id
+                next_agent_id += 1
+
+                mutate_genome_into(
+                    genome[slot],
+                    genome[c_slot],
+                    rng_states,
+                    RNG_AGENTS,
+                    p_mut,
+                    sigma_mut,
+                )
+                c_e_max = energy_max_from_gene(
+                    genome[c_slot, GENE_STORAGE], e_max_min, e_max_span
+                )
+                avail = energy[slot] - e_overhead
+                e_child = phi_child * avail
+                if e_child > c_e_max:
+                    e_child = c_e_max
+                energy[slot] = avail - e_child
+                repro_overhead_total += e_overhead
+
+                agent_id[c_slot] = np.int64(cid)
+                alive[c_slot] = True
+                x[c_slot] = np.int16(bx)
+                y[c_slot] = np.int16(by)
+                energy[c_slot] = e_child
+                age[c_slot] = np.int32(0)
+                last_action[c_slot] = ACTION_NONE
+                heading[c_slot] = np.int8(rng_randint(rng_states, RNG_AGENTS, 0, 8))
+                mem_x[c_slot] = np.int16(-1)
+                mem_y[c_slot] = np.int16(-1)
+                mem_food[c_slot] = 0.0
+                mem_tick[c_slot] = np.int32(-1)
+                lineage_id[c_slot] = lineage_id[slot]
+                parent_id[c_slot] = agent_id[slot]
+                generation[c_slot] = generation[slot] + np.int32(1)
+                birth_tick[c_slot] = np.int32(tick)
+                birth_x[c_slot] = np.int16(bx)
+                birth_y[c_slot] = np.int16(by)
+                birth_biome[c_slot] = biome_id[by, bx]
+
+                agent_count[by, bx] += 1
+                n_alive += 1
+                births += 1
+                last_action[slot] = ACTION_REPRODUCE
+                act_reproduce += 1
+            else:
+                last_action[slot] = ACTION_REST
+                act_rest += 1
+
+        else:
+            last_action[slot] = ACTION_REST
+            act_rest += 1
+
+    return (
+        n_free,
+        n_alive,
+        next_agent_id,
+        births,
+        act_forage,
+        act_move,
+        act_reproduce,
+        act_rest,
+        harvested_food,
+        harvested_energy,
+        assimilation_loss,
+        move_burn,
+        repro_overhead_total,
+        pool_full_hit,
+    )
+
+
+def _get_alive_sorted_by_id(state: WorldState) -> np.ndarray:
+    """Return alive slot indices sorted strictly by ascending agent_id."""
+    alive_slots = np.flatnonzero(state.alive).astype(np.int32)
+    if alive_slots.size <= 1:
+        return alive_slots
+    order = np.argsort(state.agent_id[alive_slots], kind="mergesort")
+    return alive_slots[order].astype(np.int32)
+
+
+def step(
+    state: WorldState,
+    event_engine: EventEngine | None = None,
+    chronicle: Chronicle | None = None,
+) -> TickStats:
+    """Advance WorldState by exactly 1 deterministic tick."""
+    cfg = state.config
+    state.tick += 1
+
+    # 1. Events
+    if event_engine is None:
+        event_engine = EventEngine(cfg.events, state.width, state.height)
+    m_r_map, m_k_map, shock_loss, started_ev, ended_ev = event_engine.apply_for_tick(state)
+
+    # 2. Environment regeneration & cap_clip_loss
+    regen_total, cap_clip_loss = step_environment_kernel(
+        state.food,
+        state.k_base,
+        state.r_base,
+        state.passable,
+        m_r_map,
+        m_k_map,
+        state.k_eff,
+        state.r_eff,
+        state.tick,
+        cfg.season.amplitude,
+        cfg.season.period,
+        cfg.season.s_min,
+        cfg.season.epsilon,
+    )
+
+    # 3. Age, metabolism, starvation, Gompertz mortality (iterated in canonical id order!)
+    sorted_alive = _get_alive_sorted_by_id(state)
+    g = cfg.genetics
+    lc = cfg.lifecycle
+    (
+        state.n_free,
+        state.n_alive,
+        deaths_starv,
+        deaths_age,
+        death_age_sum,
+        metabolism_burn,
+        death_loss,
+    ) = _step_aging_and_metabolism_kernel(
+        state.alive,
+        state.x,
+        state.y,
+        state.energy,
+        state.age,
+        state.last_action,
+        state.genome,
+        state.agent_count,
+        state.free_slots,
+        state.n_free,
+        state.n_alive,
+        state.rng_states,
+        g.m0,
+        g.c_v,
+        g.c_s,
+        g.r_min,
+        g.r_span,
+        g.e_max_min,
+        g.e_max_span,
+        g.rest_discount,
+        lc.senescence_age,
+        lc.hard_max_age,
+        lc.gompertz_b,
+        lc.gompertz_gamma,
+        lc.metabolism_enabled,
+        sorted_alive,
+        sorted_alive.size,
+    )
+
+    # 4. Activation order (canonical id sort -> optional Fisher-Yates via RNG_ORDER)
+    order = _get_alive_sorted_by_id(state)
+    if cfg.activation_order == "random" and order.size > 1:
+        rng_shuffle_int32(state.rng_states, RNG_ORDER, order, order.size)
+
+    # 5. Agent decisions & actions
+    dec = cfg.decision
+    (
+        state.n_free,
+        state.n_alive,
+        state.next_agent_id,
+        births,
+        act_forage,
+        act_move,
+        act_reproduce,
+        act_rest,
+        harvested_food,
+        harvested_energy,
+        assimilation_loss,
+        move_burn,
+        repro_overhead,
+        pool_full_hit,
+    ) = _step_agents_kernel(
+        order,
+        order.size,
+        state.tick,
+        state.width,
+        state.height,
+        state.biome_id,
+        state.food,
+        state.passable,
+        state.agent_count,
+        state.max_density,
+        state.move_cost_mult,
+        state.agent_id,
+        state.alive,
+        state.x,
+        state.y,
+        state.energy,
+        state.age,
+        state.last_action,
+        state.heading,
+        state.mem_x,
+        state.mem_y,
+        state.mem_food,
+        state.mem_tick,
+        state.genome,
+        state.lineage_id,
+        state.parent_id,
+        state.generation,
+        state.birth_tick,
+        state.birth_x,
+        state.birth_y,
+        state.birth_biome,
+        state.free_slots,
+        state.n_free,
+        state.n_alive,
+        state.next_agent_id,
+        state.rng_states,
+        g.r_min,
+        g.r_span,
+        g.e_max_min,
+        g.e_max_span,
+        g.move_base_max,
+        g.move_base_span,
+        g.harvest_max,
+        g.harvest_span,
+        g.conv_eff,
+        g.p_mut,
+        g.sigma_mut,
+        lc.maturity_age,
+        lc.e_repro_threshold,
+        lc.phi_child,
+        lc.e_overhead,
+        lc.metabolism_enabled,
+        dec.h_plan,
+        dec.k_patch,
+        dec.e_ref,
+        dec.w_f,
+        dec.w_m,
+        dec.w_r,
+        dec.w_rest,
+        dec.w_crowd,
+        dec.w_dist,
+        dec.margin,
+        dec.u_explore_max,
+        dec.p_straight,
+        dec.lambda_mem,
+        dec.f_mem_min,
+    )
+
+    # Record closed ledgers
+    state.food_ledger.record_tick(
+        regen=regen_total,
+        harvested=harvested_food,
+        cap_clip_loss=cap_clip_loss,
+        shock_loss=shock_loss,
+    )
+    state.energy_ledger.record_tick(
+        harvested_energy=harvested_energy,
+        assimilation_loss=assimilation_loss,
+        external_inflow=0.0,
+        metabolism_burn=metabolism_burn,
+        move_burn=move_burn,
+        repro_overhead=repro_overhead,
+        death_loss=death_loss,
+    )
+
+    # 6–7. Stats & Chronicle
+    total_food = state.total_food()
+    if state.n_alive > 0:
+        alive_mask = state.alive
+        total_energy = float(np.sum(state.energy[alive_mask]))
+        mean_energy = total_energy / state.n_alive
+        mean_age = float(np.mean(state.age[alive_mask]))
+        mean_generation = float(np.mean(state.generation[alive_mask]))
+        active_lineages = int(np.unique(state.lineage_id[alive_mask]).size)
+    else:
+        total_energy = 0.0
+        mean_energy = 0.0
+        mean_age = 0.0
+        mean_generation = 0.0
+        active_lineages = 0
+
+    stats = TickStats(
+        tick=state.tick,
+        n_alive=state.n_alive,
+        births=births,
+        deaths_starvation=deaths_starv,
+        deaths_age=deaths_age,
+        act_forage=act_forage,
+        act_move=act_move,
+        act_reproduce=act_reproduce,
+        act_rest=act_rest,
+        total_food=total_food,
+        total_energy=total_energy,
+        mean_energy=mean_energy,
+        mean_age=mean_age,
+        mean_generation=mean_generation,
+        death_age_sum=death_age_sum,
+        active_lineages=active_lineages,
+        pool_full_hit=pool_full_hit,
+    )
+
+    if chronicle is not None:
+        chronicle.update(state, stats, started_ev, ended_ev)
+
+    return stats
+
+
+def run(
+    state: WorldState,
+    ticks: int,
+    chronicle: Chronicle | None = None,
+    stop_on_extinction: bool = False,
+) -> list[TickStats]:
+    """Run `ticks` simulation steps and return per-tick statistics."""
+    event_engine = EventEngine(state.config.events, state.width, state.height)
+    history: list[TickStats] = []
+    for _ in range(ticks):
+        stats = step(state, event_engine=event_engine, chronicle=chronicle)
+        history.append(stats)
+        if stop_on_extinction and stats.n_alive == 0:
+            break
+    return history
