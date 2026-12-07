@@ -1,9 +1,9 @@
 # Genesis Эпоха 1 — Спецификация и план реализации `v0.1b`
 
-> **Статус:** черновик на согласование (код не пишется до одобрения плана и формул).  
-> **Базовая версия:** `genesis-epoch1-v0.1a.2` (`schema_version = 1.2`, коммит `27287a6`).  
-> **Целевая версия:** `genesis-epoch1-v0.1b` (`schema_version = 1.3`, `__version__ = "0.1.0b0"`, дата проектирования: `07.12.2026`).  
-> **Связанные документы:** [epoch1-spec.md](epoch1-spec.md), [SIMULATION_REFERENCE.md](SIMULATION_REFERENCE.md), [reports/README.md](reports/README.md).
+> **Статус:** спецификация `v0.1b` обновлена с учётом утверждённого [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md) (`Accepted`, `07.12.2026`); перед стартом реализации требуется подтверждение владельца по 3 открытым пунктам раздела 5.  
+> **Базовая версия:** `genesis-epoch1-v0.1a.2` (`schema_version = 1.2`, `semantics_version = 1.0`, коммит `27287a6`).  
+> **Целевая версия:** `genesis-epoch1-v0.1b` (`schema_version = 1.3`, `semantics_version = 1.0`, `__version__ = "0.1.0b0"`, дата проектирования: `07.12.2026`).  
+> **Связанные документы:** [epoch1-spec.md](epoch1-spec.md), [SIMULATION_REFERENCE.md](SIMULATION_REFERENCE.md), [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md), [04-evolution-plan-and-roadmap-updates.md](docs/evaluation/04-evolution-plan-and-roadmap-updates.md), [reports/README.md](reports/README.md).
 
 ---
 
@@ -13,10 +13,15 @@
 1. Многослойный процедурный и гибридный генератор мира (`worldgen/procedural.py` + `worldgen/generator.py`) с сохранением всех 3 пресетов `v0.1a` и визуализацией PNG (`worldgen/preview.py`).
 2. Двухуровневая конфигурация запуска (`basic` + `advanced`) со строгим YAML-валидатором.
 3. Климатический сдвиг (`ΔT`) и событие `climate_shift` в `EventEngine` с честным списанием излишка еды в `cap_clip_loss` и 100% замкнутостью `FoodLedger` и `EnergyLedger`.
+4. **Побитово-совместимый с `v0.1a.2` инженерный пакет оптимизации ядра `P1a + P1a+`** (по утверждённому [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md), `ENG-00`–`ENG-04`, `ENG-06`):
+   - введение явного поля `semantics_version = "1.0"` (отдельно от `schema_version = "1.3"`) в `manifest.json` и `snapshot.json` (`C2`);
+   - `P1a`: упаковка аргументов в `KernelParams(NamedTuple)`, инвариант `alive_by_id[:n_alive]` за $O(N)$, инкрементальный счётчик `lineage_counts` за $O(1)$, кэш `m_ones` в `EventEngine` (только при отсутствии активных событий), однопроходный подсчёт статистики в `@njit`, опциональное расширение пула (`pool_auto_grow: bool = False` по умолчанию с сохранением `max_pool_capacity` и `pool_full_hit`), полные `.npz`-снапшоты (включая статические слои карты) и проверка `@njit(cache=True)`;
+   - `P1a+`: предвычисление допустимости и стоимости шага 8 соседей один раз на агента с **точным сохранением формул и порядка обращений к `RNG_AGENTS` из `v0.1a.2`** (`2.55×–2.76×` ускорения на агента при 100% побитовом совпадении траекторий на пресетах);
+   - обновление `genesis benchmark` под честный сценарий с активной биологией (`metabolism_enabled = True`), выровненными окнами, 95% ДИ и нормировкой мкс/агент.
 
 **Строго НЕ затрагивается в `v0.1b`:**
-- Биология, генетика, старение Гомперца, размножение и Utility AI (`core/genetics.py`, `core/decision.py`, формулы агентов в `core/engine.py`) — остаются идентичными `v0.1a.2`. Все правки физики ядра (`c_s · energy`, `k_patch`, `repro_strategy`, половое размножение и т.д.) отложены единым пакетом в `v0.2` (см. раздел 10 [epoch1-spec.md](epoch1-spec.md)).
-- Инженерные стандарты неизменны: `@njit(fastmath=False, parallel=False)`, строгий детерминизм по `map_seed` и `sim_seed`, сжатые снапшоты `.npz + .json` без `pickle`, лимиты для серий прогонов `≤ 80% CPU` и `≤ 8 ГБ RAM`.
+- Биология, генетика, старение Гомперца, размножение, **формулы и порядок обращений к `RNG_AGENTS` в Utility AI** (`core/genetics.py`, семантика `core/decision.py`, формулы агентов в `core/engine.py`) — остаются **побитово идентичными `v0.1a.2`** (`semantics_version = "1.0"`). Все правки физики и семантики ядра (`c_s · energy`, `k_patch`, `repro_strategy`, половое размножение, `P1b`, раздельные потоки PRNG и счётчиковый ГСЧ на агента) отложены единым пакетом в **`v0.2`** (`semantics_version = "2.0"`, см. раздел 10 [epoch1-spec.md](epoch1-spec.md) и [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md)).
+- Инженерные стандарты неизменны: `@njit(fastmath=False, parallel=False)`, строгий детерминизм по `map_seed` и `sim_seed`, сжатые снапшоты `.npz + .json` без `pickle`, базовые зависимости ядра без `polars`/`duckdb` (аналитические пакеты изолированы в опциональном `genesis[analytics]`, CSV остаётся форматом по умолчанию), лимиты для серий прогонов `≤ 80% CPU` и `≤ 8 ГБ RAM`.
 
 ---
 
@@ -225,22 +230,30 @@ $$m_{\text{uni}} = \begin{cases} \exp(-k_{\text{warm}} \cdot \Delta T), & \Delta
   - `__version__ = "0.1.0b0"`
   - `MODEL_ID = "genesis-epoch1-v0.1b"`
   - `SCHEMA_VERSION = "1.3"` (повышается с `"1.2"`, старые снапшоты отклоняются `IncompatibleSnapshotError`).
-- **`WorldState` и сжатые снапшоты (`.npz + .json`, без `pickle`):**
-  - Новые массивы в `MapData`, `WorldState` и `snapshot.npz`: `elevation` (`float64[H, W]`), `temperature_base` (`float64[H, W]`), `moisture` (`float64[H, W]`), `river_mask` (`bool[H, W]`), а также `k_base`, `r_base`, `max_density`, `move_cost_mult`, `passable`.
-  - Все новые статические поля карты включаются в `compute_state_hash()`.
+  - `SEMANTICS_VERSION = "1.0"` (новое явное поле в `manifest.json` и `snapshot.json` отдельно от `SCHEMA_VERSION`, по условию `C2` [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md); фиксирует побитовую совместимость физики и порядка PRNG на пресетах с `v0.1a.2`).
+- **`WorldState`, оптимизации `P1a + P1a+` и сжатые снапшоты (`.npz + .json`, без `pickle`):**
+  - `KernelParams(NamedTuple)` для скалярных параметров `@njit`-ядер, `alive_by_id[:n_alive]` ($O(N)$), `lineage_counts` ($O(1)$), однопроходная статистика в `@njit`, кэш `m_ones` при отсутствии активных событий, предвычисление 8 соседей с сохранением порядка `RNG_AGENTS` (`P1a+`), опциональный `pool_auto_grow: bool = False` с сохранением детекции `pool_full_hit` в `Chronicle`, `@njit(cache=True)`.
+  - Новые массивы в `MapData`, `WorldState` и `snapshot.npz`: `elevation` (`float64[H, W]`), `temperature_base` (`float64[H, W]`), `moisture` (`float64[H, W]`), `river_mask` (`bool[H, W]`), а также полные статические слои карты `k_base`, `r_base`, `max_density`, `move_cost_mult`, `passable`, плюс `applied_one_shot_events` и `lineage_counts`.
+  - Все статические слои карты, `free_slots`, `lineage_counts` и `applied_one_shot_events` включаются в канонический `compute_state_hash()`.
   - В `TickStats` и `metrics.csv` добавляется колонка `mean_delta_t` (средний активный $\Delta T$ по проходимым клеткам на тике).
-  - В `manifest.json` обновляется раздел `limitations`.
+  - В `manifest.json` фиксируется `semantics_version = "1.0"` и обновляется раздел `limitations`.
 - **Новые и обновляемые файлы:**
   - `src/genesis/worldgen/procedural.py` — fBm, domain warping, температура, орография, Priority-Flood + D8 реки, классификация биомов.
   - `src/genesis/worldgen/generator.py` — единый диспетчер `preset / procedural / hybrid` + проверка 8-связности и достижимости спавна + `biome_overrides`.
   - `src/genesis/worldgen/preview.py` — 4-панельный PNG-превью (+ CLI-подкоманда `genesis map-preview`).
-  - `src/genesis/config.py` — `ProceduralMapConfig`, `ClimateConfig`, `BasicConfig`, `compile_basic_config`, строгая валидация YAML.
-  - `src/genesis/events.py` + `src/genesis/core/environment.py` — `climate_shift`, расчёт `delta_t_map` и `@njit`-ядро TPC-множителей.
-  - `src/genesis/core/state.py`, `src/genesis/core/engine.py`, `src/genesis/storage.py`, `src/genesis/cli.py`.
+  - `src/genesis/config.py` — `ProceduralMapConfig`, `ClimateConfig`, `BasicConfig`, `compile_basic_config`, `pool_auto_grow`, строгая валидация YAML.
+  - `src/genesis/events.py` + `src/genesis/core/environment.py` — `climate_shift`, кэш `m_ones`, расчёт `delta_t_map` и `@njit`-ядро TPC-множителей.
+  - `src/genesis/core/decision.py`, `src/genesis/core/state.py`, `src/genesis/core/engine.py`, `src/genesis/storage.py`, `src/genesis/cli.py` — `P1a + P1a+`, `SEMANTICS_VERSION`, полные `.npz`-снапшоты, честный `genesis benchmark`.
   - `configs/basic_procedural.yaml`, `configs/basic_hybrid.yaml`, `configs/advanced_worldgen.yaml`, `configs/advanced_climate_shift.yaml`.
   - `SIMULATION_REFERENCE.md` — обновление под `v0.1b`.
-- **План тестирования (`pytest`):**
+- **План тестирования (`pytest`) и обязательная матрица приёмки `C3` (из ADR-0001 §3.3):**
   - Сохранение прохождения всех 24 существующих тестов без регрессий.
+  - **Матрица `C3` для `P1a + P1a+`:**
+    1. **Побитовая регрессия против `v0.1a.2`:** ≥ 5 сидов × ≥ 1 000 тиков × ≥ 2 пресета (`two_oases`, `north_south_gradient`) с активными событиями `drought` и `blight` — строгое совпадение канонического `compute_state_hash` (режим `preset`, `pool_auto_grow = False`).
+    2. **Снапшоты и ветвление:** `save/load` в середине активного события (`drought`, `blight`, `climate_shift`) и в момент динамического расширения пула (`pool_auto_grow = True`); парный A/B-форк с модифицированным слоем карты.
+    3. **Полнота канонического хэша:** чувствительность `compute_state_hash` к статическим слоям карты, `free_slots`, `lineage_counts` и `applied_one_shot_events`.
+    4. **Крайние случаи:** полное вымирание (`n_alive == 0`), `max_density == 1`, непроходимые барьеры вокруг агента (`n_feasible == 0`), обзор у границ карты, достижение потолка пула (`pool_full_hit`), детерминизм `@njit(cache=True)`.
+    5. **Замер ускорения и политика TOST:** верификация ускорения на реальных пресетах с активной биологией, выровненными окнами, 95% ДИ и нормировкой мкс/агент (TOST обязателен при любой будущей смене `semantics_version` в `v0.2`).
   - `tests/test_worldgen_procedural.py` — детерминизм по `map_seed`, независимость от `sim_seed`, орографическая дождевая тень на синтетическом хребте, реки, гибридный `preset_blend`, 8-связность спавна, `MapGenerationError` при вырожденных порогах, генерация PNG-превью.
   - `tests/test_config_tiers.py` — загрузка `basic` и `advanced` YAML, строгий отлов опечаток/неизвестных ключей, проверка всех `climate_profile` и `quick_shock`, обратная совместимость `configs/presets/*.yaml`.
   - `tests/test_climate_shift.py` — тождество $m_{\text{TPC}} = 1.0$ при $\Delta T = 0$, асимметрия жара/холод, широтное расхождение потепления, `ramp_ticks` и `permanent`, **100% замкнутость `FoodLedger` и `EnergyLedger` с ненулевым `cap_clip_loss`**, эквивалентность снапшота посреди активного `climate_shift`.

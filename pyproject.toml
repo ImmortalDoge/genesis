@@ -18,6 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 plot = ["matplotlib>=3.8"]
 dev = ["pytest>=8.0", "matplotlib>=3.8"]
+analytics = ["polars>=1.30", "duckdb>=1.2"]
 
 [project.scripts]
 genesis = "genesis.cli:main"
@@ -27,4 +28,5 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-q"

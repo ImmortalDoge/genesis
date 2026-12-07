@@ -1,6 +1,6 @@
 # 4. Поэтапный план развития ядра, интеграции ветки и изменения Roadmap / Backlog
 
-> **Статус:** обновлён по итогам независимого ревью `REV-ADR0001` (условия `C1–C4`, [07_12_26-adr0001_independent_review.md](../../reports/07_12_26-adr0001_independent_review.md)). Изменения в `src/genesis/`, `epoch1-spec.md`, `epoch1-v0.1b-spec.md` и `pyproject.toml` **не вносятся** до утверждения [ADR-0001](../adr/0001-simulation-engine-and-technology-stack.md).
+> **Статус:** [ADR-0001](../adr/0001-simulation-engine-and-technology-stack.md) утверждён (`Accepted`, `07.12.2026`) после закрытия условий `C1–C4` независимого ревью `REV-ADR0001` ([07_12_26-adr0001_independent_review.md](../../reports/07_12_26-adr0001_independent_review.md)). Документационные и конфигурационные обновления §4.3 внесены в `master`; внедрение в `src/genesis/` выполняется в ветке `feat/v0.1b`.
 
 ---
 
