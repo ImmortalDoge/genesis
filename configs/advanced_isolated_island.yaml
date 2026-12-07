@@ -1,0 +1,27 @@
+tier: advanced
+sim_seed: 2000
+horizon: 1200
+activation_order: random
+r_multiplier: 1.0
+map:
+  width: 64
+  height: 64
+  mode: procedural
+  map_seed: 101
+  procedural:
+    world_archetype: isolated_island
+    t_north: 6.0
+    t_south: 26.0
+    wind_dir: west
+    base_moisture: 0.65
+    e_sea: 0.12
+    e_highlands: 0.72
+    e_barrier: 0.88
+    spawn_mode: multi_focus
+    spawn_foci: 3
+    spawn_on_islands: true
+    min_island_cells: 40
+    island_strait_width: 3
+population:
+  initial_count: 240
+  pool_capacity: 20000

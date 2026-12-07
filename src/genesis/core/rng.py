@@ -45,12 +45,12 @@ def rng_states_from_json_strings(raw: list[list[str]]) -> np.ndarray:
     return states
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def _rotl64(x: np.uint64, k: np.uint64) -> np.uint64:
     return (x << k) | (x >> (np.uint64(64) - k))
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def rng_next_u64(states: np.ndarray, stream: int) -> np.uint64:
     """Advance xoshiro256** stream and return next uint64."""
     s0 = states[stream, 0]
@@ -75,14 +75,14 @@ def rng_next_u64(states: np.ndarray, stream: int) -> np.uint64:
     return result
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def rng_uniform(states: np.ndarray, stream: int) -> float:
     """Return uniform float64 in [0.0, 1.0) with 53-bit precision."""
     u = rng_next_u64(states, stream)
     return np.float64(u >> np.uint64(11)) * _TWO_TO_NEG53
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def rng_randint(states: np.ndarray, stream: int, low: int, high: int) -> int:
     """Unbiased integer in [low, high) using rejection sampling."""
     span = np.uint64(high - low)
@@ -95,7 +95,7 @@ def rng_randint(states: np.ndarray, stream: int, low: int, high: int) -> int:
             return low + int(r % span)
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def rng_normal(states: np.ndarray, stream: int) -> float:
     """Standard normal N(0, 1) via stateless Box-Muller transform."""
     u1 = rng_uniform(states, stream)
@@ -105,7 +105,7 @@ def rng_normal(states: np.ndarray, stream: int) -> float:
     return math.sqrt(-2.0 * math.log(u1)) * math.cos(_TWO_PI * u2)
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def rng_shuffle_int32(states: np.ndarray, stream: int, arr: np.ndarray, n: int) -> None:
     """In-place Fisher-Yates shuffle of arr[:n]."""
     for i in range(n - 1, 0, -1):

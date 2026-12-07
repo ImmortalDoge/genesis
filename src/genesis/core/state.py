@@ -1,9 +1,10 @@
-"""WorldState (SoA pool, ascending free-slot heap, ledgers, canonical state hash)."""
+"""WorldState (SoA pool, ascending free-slot heap, O(N) alive_by_id, O(1) lineage_counts, ledgers, canonical hashes)."""
 
 from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import numba as nb
 import numpy as np
@@ -16,7 +17,8 @@ from genesis.core.genetics import (
     reflect_01,
 )
 from genesis.core.rng import RNG_AGENTS, init_rng_streams, rng_normal, rng_randint
-from genesis.worldgen.presets import MapData, generate_preset_map
+from genesis.worldgen.generator import generate_map
+from genesis.worldgen.presets import MapData
 
 ACTION_FORAGE = 0
 ACTION_MOVE = 1
@@ -29,7 +31,96 @@ DX_8 = np.array([0, 1, 1, 1, 0, -1, -1, -1], dtype=np.int16)
 DY_8 = np.array([-1, -1, 0, 1, 1, 1, 0, -1], dtype=np.int16)
 
 
-@nb.njit(fastmath=False, parallel=False)
+class KernelParams(NamedTuple):
+    """Packed scalar parameters passed into @njit simulation kernels (P1a ENG-01)."""
+
+    m0: float
+    c_v: float
+    c_s: float
+    r_min: float
+    r_span: float
+    e_max_min: float
+    e_max_span: float
+    move_base_max: float
+    move_base_span: float
+    harvest_max: float
+    harvest_span: float
+    conv_eff: float
+    rest_discount: float
+    p_mut: float
+    sigma_mut: float
+    maturity_age: int
+    senescence_age: int
+    hard_max_age: int
+    gompertz_b: float
+    gompertz_gamma: float
+    e_repro_threshold: float
+    phi_child: float
+    e_overhead: float
+    metabolism_enabled: bool
+    h_plan: int
+    k_patch: float
+    e_ref: float
+    w_f: float
+    w_m: float
+    w_r: float
+    w_rest: float
+    w_crowd: float
+    w_dist: float
+    margin: float
+    u_explore_max: float
+    p_straight: float
+    lambda_mem: float
+    f_mem_min: float
+
+
+def build_kernel_params(cfg: SimConfig) -> KernelParams:
+    g = cfg.genetics
+    lc = cfg.lifecycle
+    d = cfg.decision
+    return KernelParams(
+        m0=g.m0,
+        c_v=g.c_v,
+        c_s=g.c_s,
+        r_min=g.r_min,
+        r_span=g.r_span,
+        e_max_min=g.e_max_min,
+        e_max_span=g.e_max_span,
+        move_base_max=g.move_base_max,
+        move_base_span=g.move_base_span,
+        harvest_max=g.harvest_max,
+        harvest_span=g.harvest_span,
+        conv_eff=g.conv_eff,
+        rest_discount=g.rest_discount,
+        p_mut=g.p_mut,
+        sigma_mut=g.sigma_mut,
+        maturity_age=lc.maturity_age,
+        senescence_age=lc.senescence_age,
+        hard_max_age=lc.hard_max_age,
+        gompertz_b=lc.gompertz_b,
+        gompertz_gamma=lc.gompertz_gamma,
+        e_repro_threshold=lc.e_repro_threshold,
+        phi_child=lc.phi_child,
+        e_overhead=lc.e_overhead,
+        metabolism_enabled=lc.metabolism_enabled,
+        h_plan=d.h_plan,
+        k_patch=d.k_patch,
+        e_ref=d.e_ref,
+        w_f=d.w_f,
+        w_m=d.w_m,
+        w_r=d.w_r,
+        w_rest=d.w_rest,
+        w_crowd=d.w_crowd,
+        w_dist=d.w_dist,
+        margin=d.margin,
+        u_explore_max=d.u_explore_max,
+        p_straight=d.p_straight,
+        lambda_mem=d.lambda_mem,
+        f_mem_min=d.f_mem_min,
+    )
+
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def heap_pop_min(heap: np.ndarray, size: int) -> tuple[int, int]:
     """Pop minimum free slot index from binary min-heap in O(log cap)."""
     top = int(heap[0])
@@ -54,7 +145,7 @@ def heap_pop_min(heap: np.ndarray, size: int) -> tuple[int, int]:
     return top, size
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def heap_push(heap: np.ndarray, size: int, val: int) -> int:
     """Push freed slot index into binary min-heap in O(log cap)."""
     idx = size
@@ -200,6 +291,10 @@ class TickStats:
     death_age_sum: int = 0
     active_lineages: int = 0
     pool_full_hit: bool = False
+    mean_delta_t: float = 0.0
+    # Optional single-pass gene summary populated in @njit (P1a)
+    mean_genes: tuple[float, ...] | None = None
+    std_genes: tuple[float, ...] | None = None
 
 
 @dataclass
@@ -215,12 +310,18 @@ class WorldState:
     max_density: np.ndarray     # int32[H, W]
     move_cost_mult: np.ndarray  # float64[H, W]
     passable: np.ndarray        # bool[H, W]
+    # v0.1b physical layers & connectivity
+    elevation: np.ndarray         # float64[H, W]
+    temperature_base: np.ndarray  # float64[H, W]
+    moisture: np.ndarray          # float64[H, W]
+    river_mask: np.ndarray        # bool[H, W]
+    component_id: np.ndarray      # int32[H, W]
     # Dynamic map fields
     food: np.ndarray            # float64[H, W]
     k_eff: np.ndarray           # float64[H, W]
     r_eff: np.ndarray           # float64[H, W]
     agent_count: np.ndarray     # int32[H, W]
-    # Agent SoA pool (fixed length cap)
+    # Agent SoA pool (length cap)
     agent_id: np.ndarray        # int64[cap]
     alive: np.ndarray           # bool[cap]
     x: np.ndarray               # int16[cap]
@@ -248,6 +349,11 @@ class WorldState:
     next_agent_id: int
     # 4 independent xoshiro256** PRNG streams
     rng_states: np.ndarray      # uint64[4, 4]
+    # P1a O(N) alive_by_id & O(1) lineage_counts bookkeeping
+    alive_by_id: np.ndarray     # int32[cap] strictly sorted by agent_id in [:n_alive]
+    order_buf: np.ndarray       # int32[cap] reusable activation-order buffer
+    lineage_counts: np.ndarray  # int32[max_lin] active agent count per founder lineage_id
+    active_lineages: int = 0
     # Closed accounting ledgers
     food_ledger: FoodLedger = field(default_factory=FoodLedger)
     energy_ledger: EnergyLedger = field(default_factory=EnergyLedger)
@@ -255,6 +361,9 @@ class WorldState:
     applied_one_shot_events: list[str] = field(default_factory=list)
     # Initial food total for cumulative verification
     initial_food_total: float = 0.0
+    # Sync guard to detect external manual state mutations in unit tests
+    _bookkeeping_n_alive: int = -1
+    _bookkeeping_next_agent_id: int = -1
 
     @property
     def cap(self) -> int:
@@ -265,6 +374,100 @@ class WorldState:
 
     def total_energy(self) -> float:
         return float(np.sum(self.energy[self.alive]))
+
+
+def rebuild_bookkeeping(state: WorldState) -> None:
+    """Rebuild `alive_by_id`, `lineage_counts`, and `active_lineages` from primary SoA arrays."""
+    alive_slots = np.flatnonzero(state.alive).astype(np.int32)
+    if alive_slots.size > 1:
+        order = np.argsort(state.agent_id[alive_slots], kind="mergesort")
+        alive_slots = alive_slots[order].astype(np.int32)
+    n = int(alive_slots.size)
+    if state.alive_by_id.shape[0] < state.cap:
+        state.alive_by_id = np.empty(state.cap, dtype=np.int32)
+    if state.order_buf.shape[0] < state.cap:
+        state.order_buf = np.empty(state.cap, dtype=np.int32)
+    if n > 0:
+        state.alive_by_id[:n] = alive_slots
+        max_lin = int(np.max(state.lineage_id[alive_slots]))
+        needed = max(state.lineage_counts.shape[0], max_lin + 1, 16)
+        if needed > state.lineage_counts.shape[0]:
+            state.lineage_counts = np.zeros(needed, dtype=np.int32)
+        else:
+            state.lineage_counts.fill(0)
+        lids = state.lineage_id[alive_slots]
+        valid = lids >= 0
+        if np.any(valid):
+            np.add.at(state.lineage_counts, lids[valid], 1)
+        state.active_lineages = int(np.count_nonzero(state.lineage_counts))
+    else:
+        state.lineage_counts.fill(0)
+        state.active_lineages = 0
+    state._bookkeeping_n_alive = state.n_alive
+    state._bookkeeping_next_agent_id = state.next_agent_id
+
+
+def grow_pool_if_needed(state: WorldState) -> bool:
+    """Expand SoA pool capacity by 2x (up to max_pool_capacity) when pool_auto_grow is enabled.
+
+    Returns True if pool was grown. Preserves min-heap invariant of `free_slots`.
+    """
+    pop_cfg = state.config.population
+    if not pop_cfg.pool_auto_grow:
+        return False
+    old_cap = state.cap
+    if old_cap >= pop_cfg.max_pool_capacity:
+        return False
+    # Trigger growth before pool fills so reproduction isn't artificially starved below max_pool_capacity
+    if state.n_free >= state.n_alive + 64:
+        return False
+
+    new_cap = min(pop_cfg.max_pool_capacity, max(old_cap * 2, state.n_alive * 2 + 256))
+    if new_cap <= old_cap:
+        return False
+
+    def _grow_1d(arr: np.ndarray, fill_val: int | float | bool) -> np.ndarray:
+        out = np.full(new_cap, fill_val, dtype=arr.dtype)
+        out[:old_cap] = arr
+        return out
+
+    state.agent_id = _grow_1d(state.agent_id, -1)
+    state.alive = _grow_1d(state.alive, False)
+    state.x = _grow_1d(state.x, 0)
+    state.y = _grow_1d(state.y, 0)
+    state.energy = _grow_1d(state.energy, 0.0)
+    state.age = _grow_1d(state.age, 0)
+    state.last_action = _grow_1d(state.last_action, ACTION_NONE)
+    state.heading = _grow_1d(state.heading, -1)
+    state.mem_x = _grow_1d(state.mem_x, -1)
+    state.mem_y = _grow_1d(state.mem_y, -1)
+    state.mem_food = _grow_1d(state.mem_food, 0.0)
+    state.mem_tick = _grow_1d(state.mem_tick, -1)
+    state.lineage_id = _grow_1d(state.lineage_id, -1)
+    state.parent_id = _grow_1d(state.parent_id, -1)
+    state.generation = _grow_1d(state.generation, 0)
+    state.birth_tick = _grow_1d(state.birth_tick, 0)
+    state.birth_x = _grow_1d(state.birth_x, 0)
+    state.birth_y = _grow_1d(state.birth_y, 0)
+    state.birth_biome = _grow_1d(state.birth_biome, 0)
+
+    new_genome = np.zeros((new_cap, NUM_GENES), dtype=np.float64)
+    new_genome[:old_cap] = state.genome
+    state.genome = new_genome
+
+    new_alive_by_id = np.empty(new_cap, dtype=np.int32)
+    new_alive_by_id[: state.n_alive] = state.alive_by_id[: state.n_alive]
+    state.alive_by_id = new_alive_by_id
+    state.order_buf = np.empty(new_cap, dtype=np.int32)
+
+    # Append new slots [old_cap, new_cap) to min-heap (all strictly larger than existing slots)
+    new_free = np.empty(new_cap, dtype=np.int32)
+    new_free[: state.n_free] = state.free_slots[: state.n_free]
+    n_added = new_cap - old_cap
+    new_free[state.n_free : state.n_free + n_added] = np.arange(old_cap, new_cap, dtype=np.int32)
+    state.free_slots = new_free
+    state.n_free += n_added
+    return True
 
 
 def _spawn_initial_population(state: WorldState, map_data: MapData) -> float:
@@ -282,7 +485,6 @@ def _spawn_initial_population(state: WorldState, map_data: MapData) -> float:
     for idx in range(n0):
         group_coords = groups[idx % n_groups]
         m = group_coords.shape[0]
-        # Find a cell in this spawn group with agent_count < max_density
         chosen_y = -1
         chosen_x = -1
         for _ in range(256):
@@ -293,7 +495,6 @@ def _spawn_initial_population(state: WorldState, map_data: MapData) -> float:
                 chosen_y, chosen_x = cy, cx
                 break
         if chosen_y < 0:
-            # Deterministic fallback scan over group cells, then any passable cell
             for pick in range(m):
                 cy = int(group_coords[pick, 0])
                 cx = int(group_coords[pick, 1])
@@ -317,7 +518,6 @@ def _spawn_initial_population(state: WorldState, map_data: MapData) -> float:
         aid = state.next_agent_id
         state.next_agent_id += 1
 
-        # Draw 5 independent genes ~ N(init_mean, init_std) reflected into [0, 1]
         for k in range(NUM_GENES):
             val = g_cfg.init_mean + g_cfg.init_std * float(
                 rng_normal(state.rng_states, RNG_AGENTS)
@@ -353,18 +553,30 @@ def _spawn_initial_population(state: WorldState, map_data: MapData) -> float:
         state.birth_y[slot] = chosen_y
         state.birth_biome[slot] = state.biome_id[chosen_y, chosen_x]
 
+        state.alive_by_id[state.n_alive] = np.int32(slot)
+        state.lineage_counts[aid] += 1
+        if state.lineage_counts[aid] == 1:
+            state.active_lineages += 1
+
         state.agent_count[chosen_y, chosen_x] += 1
         state.n_alive += 1
         total_e0 += e0
 
+    state._bookkeeping_n_alive = state.n_alive
+    state._bookkeeping_next_agent_id = state.next_agent_id
     return total_e0
 
 
 def create_initial_state(config: SimConfig) -> WorldState:
     """Create tick-0 WorldState from validated SimConfig."""
     config.validate()
-    map_data = generate_preset_map(config.map, r_multiplier=config.r_multiplier)
+    map_data = generate_map(
+        config.map,
+        r_multiplier=config.r_multiplier,
+        initial_count=config.population.initial_count,
+    )
     cap = config.population.pool_capacity
+    n0 = config.population.initial_count
     h, w = map_data.height, map_data.width
 
     free_slots = np.arange(cap, dtype=np.int32)
@@ -382,6 +594,11 @@ def create_initial_state(config: SimConfig) -> WorldState:
         max_density=map_data.max_density,
         move_cost_mult=map_data.move_cost_mult,
         passable=map_data.passable,
+        elevation=map_data.elevation,
+        temperature_base=map_data.temperature_base,
+        moisture=map_data.moisture,
+        river_mask=map_data.river_mask,
+        component_id=map_data.component_id,
         food=food,
         k_eff=map_data.k_base.copy(),
         r_eff=map_data.r_base.copy(),
@@ -411,11 +628,14 @@ def create_initial_state(config: SimConfig) -> WorldState:
         n_alive=0,
         next_agent_id=0,
         rng_states=rng_states,
+        alive_by_id=np.empty(cap, dtype=np.int32),
+        order_buf=np.empty(cap, dtype=np.int32),
+        lineage_counts=np.zeros(max(n0 + 1, 16), dtype=np.int32),
+        active_lineages=0,
         initial_food_total=float(np.sum(food)),
     )
 
     total_e0 = _spawn_initial_population(state, map_data)
-    # Record tick-0 initial energy as external_inflow_0 for closed cumulative EnergyLedger
     state.energy_ledger.record_tick(
         harvested_energy=0.0,
         assimilation_loss=0.0,
@@ -439,8 +659,8 @@ def _canonical_bytes(arr: np.ndarray) -> bytes:
     return a.tobytes()
 
 
-def compute_state_hash(state: WorldState) -> str:
-    """Compute canonical SHA-256 hash of full simulation state (excluding chronicle & metrics)."""
+def compute_v01a2_compat_hash(state: WorldState) -> str:
+    """Compute the exact v0.1a.2 byte-layout SHA-256 hash for bitwise regression testing (C3 #1)."""
     h = hashlib.sha256()
     h.update(np.int64(state.tick).tobytes())
     h.update(np.int32(state.n_free).tobytes())
@@ -474,6 +694,75 @@ def compute_state_hash(state: WorldState) -> str:
         state.birth_y,
         state.birth_biome,
         state.free_slots[: state.n_free],
+        state.rng_states,
+        state.food_ledger.to_array(),
+        state.energy_ledger.to_array(),
+    ):
+        h.update(_canonical_bytes(arr))
+
+    for ev_id in sorted(state.applied_one_shot_events):
+        h.update(ev_id.encode("utf-8"))
+        h.update(b"\x00")
+
+    return h.hexdigest()
+
+
+def compute_state_hash(state: WorldState) -> str:
+    """Compute canonical v0.1b SHA-256 hash of full simulation state (C3 #3).
+
+    Covers all static map layers (including physical worldgen layers), dynamic map layers,
+    full SoA pool arrays, free_slots heap, lineage_counts, PRNG states, ledgers, and one-shot events.
+    """
+    h = hashlib.sha256()
+    h.update(np.int64(state.tick).tobytes())
+    h.update(np.int32(state.n_free).tobytes())
+    h.update(np.int32(state.n_alive).tobytes())
+    h.update(np.int64(state.next_agent_id).tobytes())
+    h.update(np.int32(state.active_lineages).tobytes())
+
+    for arr in (
+        # Static map layers (C3 #3)
+        state.biome_id,
+        state.k_base,
+        state.r_base,
+        state.max_density,
+        state.move_cost_mult,
+        state.passable,
+        state.elevation,
+        state.temperature_base,
+        state.moisture,
+        state.river_mask,
+        state.component_id,
+        # Dynamic map layers
+        state.food,
+        state.k_eff,
+        state.r_eff,
+        state.agent_count,
+        # Agent SoA pool
+        state.agent_id,
+        state.alive,
+        state.x,
+        state.y,
+        state.energy,
+        state.age,
+        state.last_action,
+        state.heading,
+        state.mem_x,
+        state.mem_y,
+        state.mem_food,
+        state.mem_tick,
+        state.genome,
+        state.lineage_id,
+        state.parent_id,
+        state.generation,
+        state.birth_tick,
+        state.birth_x,
+        state.birth_y,
+        state.birth_biome,
+        # Pool & lineage bookkeeping
+        state.free_slots[: state.n_free],
+        state.lineage_counts,
+        # PRNG & ledgers
         state.rng_states,
         state.food_ledger.to_array(),
         state.energy_ledger.to_array(),

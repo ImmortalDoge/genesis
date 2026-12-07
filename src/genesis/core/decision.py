@@ -1,4 +1,4 @@
-"""Explainable Utility AI (unified H_plan=20 scale), local memory, and persistent exploration."""
+"""Explainable Utility AI (unified H_plan=20 scale), local memory, and P1a+ 8-neighbor precomputation."""
 
 from __future__ import annotations
 
@@ -24,11 +24,13 @@ from genesis.core.state import (
     ACTION_REST,
     DX_8,
     DY_8,
+    KernelParams,
     WorldState,
+    build_kernel_params,
 )
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def chebyshev_dist(x1: int, y1: int, x2: int, y2: int) -> int:
     dx = x1 - x2
     if dx < 0:
@@ -39,7 +41,53 @@ def chebyshev_dist(x1: int, y1: int, x2: int, y2: int) -> int:
     return dx if dx > dy else dy
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
+def _cheb_delta(dx: int, dy: int) -> int:
+    ax = -dx if dx < 0 else dx
+    ay = -dy if dy < 0 else dy
+    return ax if ax > ay else ay
+
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
+def _first_step_precomputed_legacy_rng(
+    dx: int,
+    dy: int,
+    cur_dist: int,
+    nb_feasible: np.ndarray,
+    nb_cost: np.ndarray,
+    rng_states: np.ndarray,
+    stream: int,
+) -> tuple[int, float]:
+    """Select optimal feasible neighbor using precomputed 8-dir tables with EXACT v0.1a.2 RNG draw order (P1a+)."""
+    best_dir = -1
+    best_dist = cur_dist
+    best_cost = 1e300
+    tie_count = 0
+
+    for d in range(8):
+        if not nb_feasible[d]:
+            continue
+        nd = _cheb_delta(dx - int(DX_8[d]), dy - int(DY_8[d]))
+        if nd >= cur_dist:
+            continue
+        cost = nb_cost[d]
+        if nd < best_dist or (nd == best_dist and cost < best_cost - 1e-12):
+            best_dir = d
+            best_dist = nd
+            best_cost = cost
+            tie_count = 1
+        elif nd == best_dist and abs(cost - best_cost) <= 1e-12:
+            tie_count += 1
+            if rng_uniform(rng_states, stream) < (1.0 / tie_count):
+                best_dir = d
+                best_cost = cost
+
+    if best_dir < 0:
+        return -1, 0.0
+    return best_dir, best_cost
+
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def first_step_toward(
     ax: int,
     ay: int,
@@ -56,11 +104,7 @@ def first_step_toward(
     rng_states: np.ndarray,
     stream: int,
 ) -> tuple[int, float]:
-    """Select optimal feasible neighbor strictly reducing Chebyshev distance to (tx, ty).
-
-    Tie-breaking: min Chebyshev dist -> min move_cost(nb) -> uniform via rng_agents.
-    Returns (-1, 0.0) if unreachable on this tick.
-    """
+    """Select optimal feasible neighbor strictly reducing Chebyshev distance to (tx, ty)."""
     cur_dist = chebyshev_dist(ax, ay, tx, ty)
     if cur_dist == 0:
         return -1, 0.0
@@ -102,7 +146,7 @@ def first_step_toward(
     return best_dir, best_cost
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def unified_cell_score(
     f_val: float,
     dist: int,
@@ -126,7 +170,6 @@ def unified_cell_score(
     else:
         travel = first_step_cost + w_dist * (dist - 1) * dest_step_cost
 
-    # Room on arrival accounts for energy burned along the walk (capped at e_max)
     e_room_arrival = e_room + travel
     if e_room_arrival > e_max:
         e_room_arrival = e_max
@@ -152,8 +195,8 @@ def unified_cell_score(
     return (gain - travel) / e_ref - crowd
 
 
-@nb.njit(fastmath=False, parallel=False)
-def evaluate_agent_decision(
+@nb.njit(fastmath=False, parallel=False, cache=True)
+def evaluate_agent_decision_p1a_plus(
     slot: int,
     tick: int,
     width: int,
@@ -176,38 +219,13 @@ def evaluate_agent_decision(
     n_alive: int,
     cap: int,
     rng_states: np.ndarray,
-    # Genetics params
-    r_min: float,
-    r_span: float,
-    e_max_min: float,
-    e_max_span: float,
-    move_base_max: float,
-    move_base_span: float,
-    harvest_max: float,
-    harvest_span: float,
-    conv_eff: float,
-    # Lifecycle params
-    maturity_age: int,
-    e_repro_threshold: float,
-    e_overhead: float,
-    # Decision params
-    h_plan: int,
-    k_patch: float,
-    e_ref: float,
-    w_f: float,
-    w_m: float,
-    w_r: float,
-    w_rest: float,
-    w_crowd: float,
-    w_dist: float,
-    margin: float,
-    u_explore_max: float,
-    p_straight: float,
-    lambda_mem: float,
-    f_mem_min: float,
+    p: KernelParams,
     update_memory: bool,
+    nb_feasible: np.ndarray,
+    nb_cost: np.ndarray,
+    feasible_dirs: np.ndarray,
 ) -> tuple[int, int, float, float, float, float, bool]:
-    """Compute Utility AI decision for `slot`.
+    """Compute Utility AI decision for `slot` with P1a+ 8-neighbor precomputation (bitwise-identical to v0.1a.2).
 
     Returns (action, move_dir, u_forage, u_move, u_repro, u_rest, pool_full_blocked).
     """
@@ -220,19 +238,37 @@ def evaluate_agent_decision(
     g_s = genome_arr[slot, GENE_STORAGE]
     g_m = genome_arr[slot, GENE_MOBILITY]
 
-    r_cont = vision_radius_cont(g_v, r_min, r_span)
+    r_cont = vision_radius_cont(g_v, p.r_min, p.r_span)
     r_sq = r_cont * r_cont
     r_int = int(math.floor(r_cont))
-    e_max = energy_max_from_gene(g_s, e_max_min, e_max_span)
+    e_max = energy_max_from_gene(g_s, p.e_max_min, p.e_max_span)
     e_room = e_max - e
     if e_room < 0.0:
         e_room = 0.0
-    move_base = move_base_from_gene(g_m, move_base_max, move_base_span)
-    h_rate = harvest_rate_from_gene(g_m, harvest_max, harvest_span)
+    move_base = move_base_from_gene(g_m, p.move_base_max, p.move_base_span)
+    h_rate = harvest_rate_from_gene(g_m, p.harvest_max, p.harvest_span)
+
+    # Precompute 8 neighbor feasibility & move costs ONCE per agent (P1a+)
+    n_feasible = 0
+    for d in range(8):
+        nx = ax + int(DX_8[d])
+        ny = ay + int(DY_8[d])
+        if 0 <= nx < width and 0 <= ny < height and passable[ny, nx]:
+            c = move_base * move_cost_mult[ny, nx]
+            nb_cost[d] = c
+            if agent_count[ny, nx] < max_density[ny, nx] and e >= c:
+                nb_feasible[d] = True
+                feasible_dirs[n_feasible] = np.int8(d)
+                n_feasible += 1
+            else:
+                nb_feasible[d] = False
+        else:
+            nb_feasible[d] = False
+            nb_cost[d] = 1e300
 
     f_c0 = food[ay, ax]
 
-    # --- 1. Local memory decay / reset / scan update ---
+    # --- 1. Local memory decay / reset ---
     mx = int(mem_x_arr[slot])
     my = int(mem_y_arr[slot])
     mfood = mem_food_arr[slot]
@@ -243,8 +279,8 @@ def evaluate_agent_decision(
         dt = tick - mtick
         if dt < 0:
             dt = 0
-        v_mem = mfood * math.exp(-lambda_mem * dt)
-        if v_mem < f_mem_min or (ax == mx and ay == my and f_c0 < f_mem_min):
+        v_mem = mfood * math.exp(-p.lambda_mem * dt)
+        if v_mem < p.f_mem_min or (ax == mx and ay == my and f_c0 < p.f_mem_min):
             mx = -1
             my = -1
             mfood = 0.0
@@ -275,19 +311,19 @@ def evaluate_agent_decision(
     score_c0 = unified_cell_score(
         f_c0,
         0,
-        h_plan,
-        k_patch,
+        p.h_plan,
+        p.k_patch,
         h_rate,
-        conv_eff,
+        p.conv_eff,
         e_room,
         e_max,
-        e_ref,
+        p.e_ref,
         0.0,
         0.0,
-        w_dist,
+        p.w_dist,
         count_c0_others,
         int(max_density[ay, ax]),
-        w_crowd,
+        p.w_crowd,
     )
 
     best_target_score = -1e300
@@ -304,52 +340,41 @@ def evaluate_agent_decision(
             if not passable[cy, cx]:
                 continue
             fc = food[cy, cx]
-            if fc >= f_mem_min and fc > best_vis_food:
+            if fc >= p.f_mem_min and fc > best_vis_food:
                 best_vis_food = fc
                 best_vis_fx = cx
                 best_vis_fy = cy
 
-            if cx == ax and cy == ay:
+            if dx == 0 and dy == 0:
+                continue
+            if n_feasible == 0:
                 continue
             if agent_count[cy, cx] >= max_density[cy, cx]:
                 continue
 
-            step_dir, step_cost = first_step_toward(
-                ax,
-                ay,
-                cx,
-                cy,
-                width,
-                height,
-                passable,
-                agent_count,
-                max_density,
-                move_cost_mult,
-                move_base,
-                e,
-                rng_states,
-                RNG_AGENTS,
+            dist = _cheb_delta(dx, dy)
+            step_dir, step_cost = _first_step_precomputed_legacy_rng(
+                dx, dy, dist, nb_feasible, nb_cost, rng_states, RNG_AGENTS
             )
             if step_dir < 0:
                 continue
-            dist = chebyshev_dist(ax, ay, cx, cy)
             dest_cost = move_base * move_cost_mult[cy, cx]
             sc = unified_cell_score(
                 fc,
                 dist,
-                h_plan,
-                k_patch,
+                p.h_plan,
+                p.k_patch,
                 h_rate,
-                conv_eff,
+                p.conv_eff,
                 e_room,
                 e_max,
-                e_ref,
+                p.e_ref,
                 step_cost,
                 dest_cost,
-                w_dist,
+                p.w_dist,
                 int(agent_count[cy, cx]),
                 int(max_density[cy, cx]),
-                w_crowd,
+                p.w_crowd,
             )
             if sc > best_target_score + 1e-12:
                 best_target_score = sc
@@ -361,7 +386,7 @@ def evaluate_agent_decision(
                     best_target_dir = step_dir
 
     # Update memory if a richer cell was seen
-    if best_vis_food >= f_mem_min and best_vis_food > v_mem:
+    if best_vis_food >= p.f_mem_min and best_vis_food > v_mem:
         mx = best_vis_fx
         my = best_vis_fy
         mfood = best_vis_food
@@ -375,45 +400,32 @@ def evaluate_agent_decision(
         mem_tick_arr[slot] = np.int32(mtick)
 
     # --- 3. Evaluate remembered cell if OUTSIDE current Euclidean vision circle ---
-    if mx >= 0 and v_mem >= f_mem_min:
+    if n_feasible > 0 and mx >= 0 and v_mem >= p.f_mem_min:
         dmx = mx - ax
         dmy = my - ay
         if dmx * dmx + dmy * dmy > r_sq:
-            step_dir, step_cost = first_step_toward(
-                ax,
-                ay,
-                mx,
-                my,
-                width,
-                height,
-                passable,
-                agent_count,
-                max_density,
-                move_cost_mult,
-                move_base,
-                e,
-                rng_states,
-                RNG_AGENTS,
+            dist_m = _cheb_delta(dmx, dmy)
+            step_dir, step_cost = _first_step_precomputed_legacy_rng(
+                dmx, dmy, dist_m, nb_feasible, nb_cost, rng_states, RNG_AGENTS
             )
             if step_dir >= 0:
-                dist_m = chebyshev_dist(ax, ay, mx, my)
                 dest_cost_m = move_base * move_cost_mult[my, mx]
                 sc_m = unified_cell_score(
                     v_mem,
                     dist_m,
-                    h_plan,
-                    k_patch,
+                    p.h_plan,
+                    p.k_patch,
                     h_rate,
-                    conv_eff,
+                    p.conv_eff,
                     e_room,
                     e_max,
-                    e_ref,
+                    p.e_ref,
                     step_cost,
                     dest_cost_m,
-                    w_dist,
-                    0,  # crowd outside vision is unknown
+                    p.w_dist,
+                    0,
                     int(max_density[my, mx]),
-                    w_crowd,
+                    p.w_crowd,
                 )
                 if sc_m > best_target_score + 1e-12:
                     best_target_score = sc_m
@@ -427,66 +439,41 @@ def evaluate_agent_decision(
     # --- 4. Compute 4 action utilities ---
     neg_inf = -1e300
 
-    # FORAGE
     if f_c0 > 0.0 and e_room > 0.0:
-        u_forage = w_f * score_c0
+        u_forage = p.w_f * score_c0
     else:
         u_forage = neg_inf
-
-    # MOVE (requires at least one energy-feasible, passable, non-full neighbor)
-    feasible_dirs = np.empty(8, dtype=np.int8)
-    n_feasible = 0
-    for d in range(8):
-        nx = ax + int(DX_8[d])
-        ny = ay + int(DY_8[d])
-        if nx < 0 or nx >= width or ny < 0 or ny >= height:
-            continue
-        if not passable[ny, nx]:
-            continue
-        if agent_count[ny, nx] >= max_density[ny, nx]:
-            continue
-        if e < move_base * move_cost_mult[ny, nx]:
-            continue
-        feasible_dirs[n_feasible] = np.int8(d)
-        n_feasible += 1
 
     u_move = neg_inf
     chosen_move_dir = -1
     if n_feasible > 0:
-        if best_target_dir >= 0 and best_target_score > score_c0 + margin:
-            u_move = w_m * best_target_score
+        if best_target_dir >= 0 and best_target_score > score_c0 + p.margin:
+            u_move = p.w_m * best_target_score
             chosen_move_dir = best_target_dir
-        elif f_c0 < f_mem_min:
-            # Persistent heading exploration
+        elif f_c0 < p.f_mem_min:
             cur_h = int(heading_arr[slot])
             cand_dir = -1
             if cur_h >= 0:
                 roll = rng_uniform(rng_states, RNG_AGENTS)
-                if roll < p_straight:
+                if roll < p.p_straight:
                     pref = cur_h
-                elif roll < p_straight + 0.5 * (1.0 - p_straight):
+                elif roll < p.p_straight + 0.5 * (1.0 - p.p_straight):
                     pref = (cur_h + 1) & 7
                 else:
                     pref = (cur_h + 7) & 7
-                # Check if preferred direction is feasible
-                for k in range(n_feasible):
-                    if int(feasible_dirs[k]) == pref:
-                        cand_dir = pref
-                        break
+                if nb_feasible[pref]:
+                    cand_dir = pref
             if cand_dir < 0:
                 pick = rng_randint(rng_states, RNG_AGENTS, 0, n_feasible)
                 cand_dir = int(feasible_dirs[pick])
 
-            nx = ax + int(DX_8[cand_dir])
-            ny = ay + int(DY_8[cand_dir])
-            scost = move_base * move_cost_mult[ny, nx]
-            u_move = w_m * (u_explore_max * (1.0 - e / e_max) - scost / e_ref)
+            scost = nb_cost[cand_dir]
+            u_move = p.w_m * (p.u_explore_max * (1.0 - e / e_max) - scost / p.e_ref)
             chosen_move_dir = cand_dir
 
-    # REPRODUCE (v0.1a.2: absolute threshold AND fixed e_ref denominator — zero E_max bias!)
     u_repro = neg_inf
     pool_full_blocked = False
-    if age >= maturity_age and e >= e_repro_threshold and e > e_overhead:
+    if age >= p.maturity_age and e >= p.e_repro_threshold and e > p.e_overhead:
         if n_alive >= cap:
             pool_full_blocked = True
         else:
@@ -500,10 +487,9 @@ def evaluate_agent_decision(
                             has_space = True
                             break
             if has_space:
-                u_repro = w_r * (e - e_repro_threshold) / e_ref
+                u_repro = p.w_r * (e - p.e_repro_threshold) / p.e_ref
 
-    # REST
-    u_rest = w_rest * (e / e_max)
+    u_rest = p.w_rest * (e / e_max)
 
     # Strict tie-breaking priority: FORAGE > REPRODUCE > MOVE > REST
     best_action = ACTION_FORAGE
@@ -525,11 +511,12 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
     """On-demand read-only Utility AI breakdown for inspector without mutating WorldState."""
     if not state.alive[slot]:
         raise ValueError(f"Slot {slot} is not alive.")
-    g = state.config.genetics
-    lc = state.config.lifecycle
-    dec = state.config.decision
+    p = build_kernel_params(state.config)
     rng_copy = state.rng_states.copy()
-    action, move_dir, u_f, u_m, u_r, u_rest, pool_blocked = evaluate_agent_decision(
+    nb_feasible = np.empty(8, dtype=np.bool_)
+    nb_cost = np.empty(8, dtype=np.float64)
+    feasible_dirs = np.empty(8, dtype=np.int8)
+    action, move_dir, u_f, u_m, u_r, u_rest, pool_blocked = evaluate_agent_decision_p1a_plus(
         slot,
         state.tick,
         state.width,
@@ -552,33 +539,11 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
         state.n_alive,
         state.cap,
         rng_copy,
-        g.r_min,
-        g.r_span,
-        g.e_max_min,
-        g.e_max_span,
-        g.move_base_max,
-        g.move_base_span,
-        g.harvest_max,
-        g.harvest_span,
-        g.conv_eff,
-        lc.maturity_age,
-        lc.e_repro_threshold,
-        lc.e_overhead,
-        dec.h_plan,
-        dec.k_patch,
-        dec.e_ref,
-        dec.w_f,
-        dec.w_m,
-        dec.w_r,
-        dec.w_rest,
-        dec.w_crowd,
-        dec.w_dist,
-        dec.margin,
-        dec.u_explore_max,
-        dec.p_straight,
-        dec.lambda_mem,
-        dec.f_mem_min,
+        p,
         False,
+        nb_feasible,
+        nb_cost,
+        feasible_dirs,
     )
     names = {
         ACTION_FORAGE: "FORAGE",

@@ -1,0 +1,46 @@
+tier: advanced
+sim_seed: 1000
+horizon: 1050
+activation_order: random
+r_multiplier: 1.0
+map:
+  width: 64
+  height: 64
+  mode: procedural
+  map_seed: 42
+  procedural:
+    world_archetype: natural
+    t_north: 6.0
+    t_south: 26.0
+    wind_dir: west
+    base_moisture: 0.65
+    e_sea: 0.12
+    e_highlands: 0.72
+    e_barrier: 0.88
+    spawn_mode: multi_focus
+    spawn_foci: 3
+climate:
+  mode: tpc_moisture
+  t_opt: 18.0
+  sigma_cold: 14.0
+  sigma_warm: 9.0
+  beta_w: 1.0
+  kappa_vpd: 0.05
+  alpha_r: 1.0
+  alpha_k: 0.6
+population:
+  initial_count: 200
+  pool_capacity: 20000
+events:
+  - id: global_warming_6c
+    type: climate_shift
+    start_tick: 401
+    duration: 250
+    region:
+      kind: all
+    params:
+      delta_t: 6.0
+      delta_m: 0.0
+      ramp_ticks: 30
+      recovery_ticks: 50
+      permanent: false

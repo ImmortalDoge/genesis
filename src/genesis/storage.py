@@ -1,4 +1,4 @@
-"""Compressed snapshots (.npz + .json), manifests, and CSV metrics storage."""
+"""Compressed full snapshots (.npz + .json), manifests with semantics_version, and CSV metrics storage."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import numba
 import numpy as np
 import scipy
 
-from genesis import MODEL_ID, SCHEMA_VERSION
+from genesis import MODEL_ID, SCHEMA_VERSION, SEMANTICS_VERSION
 from genesis.config import SimConfig
 from genesis.core.genetics import GENE_NAMES
 from genesis.core.rng import rng_states_from_json_strings, rng_states_to_json_strings
@@ -25,8 +25,8 @@ from genesis.core.state import (
     TickStats,
     WorldState,
     compute_state_hash,
+    rebuild_bookkeeping,
 )
-from genesis.worldgen.presets import generate_preset_map
 
 
 class IncompatibleSnapshotError(ValueError):
@@ -34,7 +34,7 @@ class IncompatibleSnapshotError(ValueError):
 
 
 def save_snapshot(state: WorldState, prefix: str | Path) -> tuple[Path, Path, str]:
-    """Save complete WorldState to `<prefix>.npz` (compressed) and `<prefix>.json`.
+    """Save complete WorldState (including all static map layers) to `<prefix>.npz` and `<prefix>.json`.
 
     Returns (npz_path, json_path, state_hash_sha256).
     """
@@ -43,15 +43,34 @@ def save_snapshot(state: WorldState, prefix: str | Path) -> tuple[Path, Path, st
     npz_path = Path(f"{p}.npz")
     json_path = Path(f"{p}.json")
 
+    if (
+        state._bookkeeping_n_alive != state.n_alive
+        or state._bookkeeping_next_agent_id != state.next_agent_id
+    ):
+        rebuild_bookkeeping(state)
+
     state_hash = compute_state_hash(state)
 
     np.savez_compressed(
         npz_path,
+        # Full static map layers (ENG-03, C3 #2/#3)
         biome_id=state.biome_id,
+        k_base=state.k_base,
+        r_base=state.r_base,
+        max_density=state.max_density,
+        move_cost_mult=state.move_cost_mult,
+        passable=state.passable,
+        elevation=state.elevation,
+        temperature_base=state.temperature_base,
+        moisture=state.moisture,
+        river_mask=state.river_mask,
+        component_id=state.component_id,
+        # Dynamic map layers
         food=state.food,
         k_eff=state.k_eff,
         r_eff=state.r_eff,
         agent_count=state.agent_count,
+        # Agent SoA pool
         agent_id=state.agent_id,
         alive=state.alive,
         x=state.x,
@@ -72,16 +91,23 @@ def save_snapshot(state: WorldState, prefix: str | Path) -> tuple[Path, Path, st
         birth_x=state.birth_x,
         birth_y=state.birth_y,
         birth_biome=state.birth_biome,
+        # Pool & lineage bookkeeping + PRNG
         free_slots=state.free_slots,
+        alive_by_id=state.alive_by_id[: state.n_alive],
+        lineage_counts=state.lineage_counts,
         rng_states=state.rng_states,
     )
 
     meta = {
         "schema_version": SCHEMA_VERSION,
+        "semantics_version": SEMANTICS_VERSION,
         "model_id": MODEL_ID,
         "tick": int(state.tick),
+        "width": int(state.width),
+        "height": int(state.height),
         "n_free": int(state.n_free),
         "n_alive": int(state.n_alive),
+        "active_lineages": int(state.active_lineages),
         "next_agent_id": int(state.next_agent_id),
         "initial_food_total": float(state.initial_food_total),
         "config": state.config.to_dict(),
@@ -98,7 +124,7 @@ def save_snapshot(state: WorldState, prefix: str | Path) -> tuple[Path, Path, st
 
 
 def load_snapshot(prefix: str | Path) -> WorldState:
-    """Load complete WorldState from `<prefix>.npz` and `<prefix>.json`."""
+    """Load complete WorldState directly from `<prefix>.npz` and `<prefix>.json` (preserving modified map layers)."""
     p = Path(prefix)
     npz_path = Path(f"{p}.npz")
     json_path = Path(f"{p}.json")
@@ -113,7 +139,6 @@ def load_snapshot(prefix: str | Path) -> WorldState:
         )
 
     cfg = SimConfig.from_dict(meta["config"])
-    map_data = generate_preset_map(cfg.map, r_multiplier=cfg.r_multiplier)
 
     with np.load(npz_path) as data:
         rng_npz = data["rng_states"].astype(np.uint64).copy()
@@ -121,23 +146,41 @@ def load_snapshot(prefix: str | Path) -> WorldState:
         if not np.array_equal(rng_npz, rng_json):
             raise ValueError("Snapshot RNG state mismatch between .npz and .json!")
 
+        biome_id = data["biome_id"].copy()
+        h, w = biome_id.shape
+        alive = data["alive"].copy()
+        cap = int(alive.shape[0])
+        n_alive = int(meta["n_alive"])
+
+        alive_by_id = np.empty(cap, dtype=np.int32)
+        if "alive_by_id" in data and n_alive > 0:
+            alive_by_id[:n_alive] = data["alive_by_id"].astype(np.int32)
+
+        lineage_counts = data["lineage_counts"].astype(np.int32).copy()
+        active_lineages = int(meta.get("active_lineages", int(np.count_nonzero(lineage_counts))))
+
         state = WorldState(
             config=cfg,
             tick=int(meta["tick"]),
-            width=map_data.width,
-            height=map_data.height,
-            biome_id=data["biome_id"].copy(),
-            k_base=map_data.k_base,
-            r_base=map_data.r_base,
-            max_density=map_data.max_density,
-            move_cost_mult=map_data.move_cost_mult,
-            passable=map_data.passable,
+            width=int(w),
+            height=int(h),
+            biome_id=biome_id,
+            k_base=data["k_base"].copy(),
+            r_base=data["r_base"].copy(),
+            max_density=data["max_density"].copy(),
+            move_cost_mult=data["move_cost_mult"].copy(),
+            passable=data["passable"].copy(),
+            elevation=data["elevation"].copy(),
+            temperature_base=data["temperature_base"].copy(),
+            moisture=data["moisture"].copy(),
+            river_mask=data["river_mask"].copy(),
+            component_id=data["component_id"].copy(),
             food=data["food"].copy(),
             k_eff=data["k_eff"].copy(),
             r_eff=data["r_eff"].copy(),
             agent_count=data["agent_count"].copy(),
             agent_id=data["agent_id"].copy(),
-            alive=data["alive"].copy(),
+            alive=alive,
             x=data["x"].copy(),
             y=data["y"].copy(),
             energy=data["energy"].copy(),
@@ -158,13 +201,19 @@ def load_snapshot(prefix: str | Path) -> WorldState:
             birth_biome=data["birth_biome"].copy(),
             free_slots=data["free_slots"].copy(),
             n_free=int(meta["n_free"]),
-            n_alive=int(meta["n_alive"]),
+            n_alive=n_alive,
             next_agent_id=int(meta["next_agent_id"]),
             rng_states=rng_npz,
+            alive_by_id=alive_by_id,
+            order_buf=np.empty(cap, dtype=np.int32),
+            lineage_counts=lineage_counts,
+            active_lineages=active_lineages,
             food_ledger=FoodLedger(**meta["food_ledger"]),
             energy_ledger=EnergyLedger(**meta["energy_ledger"]),
             applied_one_shot_events=list(meta.get("applied_one_shot_events", [])),
             initial_food_total=float(meta["initial_food_total"]),
+            _bookkeeping_n_alive=n_alive,
+            _bookkeeping_next_agent_id=int(meta["next_agent_id"]),
         )
 
     expected_hash = meta.get("state_hash_sha256")
@@ -219,6 +268,7 @@ def build_run_manifest(
 ) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
+        "semantics_version": SEMANTICS_VERSION,
         "model_id": MODEL_ID,
         "experiment_id": experiment_id,
         "branch_name": branch_name,
@@ -256,9 +306,9 @@ def build_run_manifest(
             "extinction_tick": None,
         },
         "limitations": [
-            "asexual reproduction (v0.1a)",
+            "asexual reproduction (v0.1b)",
             "fixed utility weights",
-            "no spatial climate shift ΔT",
+            "static biome_id during climate_shift (only K_eff and r_eff respond)",
         ],
     }
 
@@ -286,6 +336,7 @@ METRICS_COLUMNS: tuple[str, ...] = (
     "mean_generation",
     "death_age_sum",
     "active_lineages",
+    "mean_delta_t",
     "regen",
     "harvested",
     "cap_clip_loss",
@@ -313,18 +364,24 @@ def extract_metrics_row(state: WorldState, stats: TickStats) -> dict[str, Any]:
         "mean_generation": round(stats.mean_generation, 4),
         "death_age_sum": stats.death_age_sum,
         "active_lineages": stats.active_lineages,
+        "mean_delta_t": round(stats.mean_delta_t, 4),
         "regen": round(state.food_ledger.tick_regen, 6),
         "harvested": round(state.food_ledger.tick_harvested, 6),
         "cap_clip_loss": round(state.food_ledger.tick_cap_clip_loss, 6),
         "shock_loss": round(state.food_ledger.tick_shock_loss, 6),
     }
     if state.n_alive > 0:
-        g = state.genome[state.alive]
-        means = np.mean(g, axis=0)
-        stds = np.std(g, axis=0)
-        for k, name in enumerate(GENE_NAMES):
-            row[f"mean_{name}"] = round(float(means[k]), 6)
-            row[f"std_{name}"] = round(float(stds[k]), 6)
+        if stats.mean_genes is not None and stats.std_genes is not None:
+            for k, name in enumerate(GENE_NAMES):
+                row[f"mean_{name}"] = round(float(stats.mean_genes[k]), 6)
+                row[f"std_{name}"] = round(float(stats.std_genes[k]), 6)
+        else:
+            g = state.genome[state.alive]
+            means = np.mean(g, axis=0)
+            stds = np.std(g, axis=0)
+            for k, name in enumerate(GENE_NAMES):
+                row[f"mean_{name}"] = round(float(means[k]), 6)
+                row[f"std_{name}"] = round(float(stds[k]), 6)
     else:
         for name in GENE_NAMES:
             row[f"mean_{name}"] = ""

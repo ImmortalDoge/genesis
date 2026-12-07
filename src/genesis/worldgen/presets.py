@@ -1,10 +1,12 @@
-"""Deterministic preset maps for Epoch 1 v0.1a."""
+"""Deterministic preset maps for Epoch 1 (v0.1a geometry preserved bitwise in v0.1b)."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
+from scipy.ndimage import label
 
 from genesis.config import MapConfig
 from genesis.worldgen.biomes import (
@@ -33,6 +35,31 @@ class MapData:
     move_cost_mult: np.ndarray  # float64[H, W]
     passable: np.ndarray        # bool[H, W]
     spawn_groups: list[np.ndarray]  # list of int32[M, 2] (y, x) coordinate arrays
+    # v0.1b physical layers & connectivity metadata
+    elevation: np.ndarray       # float64[H, W] in [0, 1]
+    temperature_base: np.ndarray  # float64[H, W] in deg C
+    moisture: np.ndarray        # float64[H, W] in [0, 1]
+    river_mask: np.ndarray      # bool[H, W]
+    component_id: np.ndarray    # int32[H, W], 0=impassable, 1=mainland, 2+=islands
+    spawn_component_ids: list[int] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+def _compute_8_components(passable: np.ndarray) -> tuple[np.ndarray, list[tuple[int, int]]]:
+    """Label 8-connected passable components sorted by descending area (1=mainland, 2+=islands)."""
+    structure = np.ones((3, 3), dtype=np.int32)
+    raw_labels, n_comp = label(passable, structure=structure)
+    if n_comp == 0:
+        return np.zeros(passable.shape, dtype=np.int32), []
+
+    counts = np.bincount(raw_labels.ravel())[1:]  # skip label 0
+    order = np.argsort(-counts, kind="mergesort")  # deterministic descending
+    remap = np.zeros(n_comp + 1, dtype=np.int32)
+    comp_sizes: list[tuple[int, int]] = []
+    for new_id, old_idx in enumerate(order, start=1):
+        remap[old_idx + 1] = new_id
+        comp_sizes.append((new_id, int(counts[old_idx])))
+    return remap[raw_labels], comp_sizes
 
 
 def _build_two_oases_biomes(width: int, height: int) -> tuple[np.ndarray, list[np.ndarray]]:
@@ -101,6 +128,36 @@ def _build_north_south_gradient_biomes(width: int, height: int) -> tuple[np.ndar
     return biomes, [spawn]
 
 
+def build_preset_reference_layers(
+    preset: str, biomes: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build deterministic reference physical layers (elevation, temperature_base, moisture, river_mask) for presets."""
+    h, w = biomes.shape
+    lat = np.linspace(0.0, 1.0, h, dtype=np.float64)[:, None]
+
+    # Reference elevation by biome
+    elev_by_biome = np.array([0.92, 0.38, 0.76, 0.36, 0.32, 0.22, 0.05], dtype=np.float64)
+    elevation = elev_by_biome[biomes].copy()
+
+    # Reference moisture by biome
+    moist_by_biome = np.array([0.20, 0.15, 0.45, 0.50, 0.75, 0.95, 1.00], dtype=np.float64)
+    moisture = moist_by_biome[biomes].copy()
+
+    river_mask = biomes == BIOME_RIVER_OASIS
+
+    if preset == "uniform_control":
+        temperature_base = np.full((h, w), 18.0, dtype=np.float64)
+    elif preset == "two_oases":
+        temperature_base = np.broadcast_to(14.0 + 8.0 * lat, (h, w)).copy()
+        temperature_base[biomes == BIOME_HIGHLANDS] -= 4.0
+    elif preset == "north_south_gradient":
+        temperature_base = np.broadcast_to(16.0 + 14.0 * lat, (h, w)).copy()
+    else:
+        raise ValueError(f"Unknown preset: {preset!r}")
+
+    return elevation, temperature_base, moisture, river_mask
+
+
 def get_virtual_two_oases_biomes(width: int, height: int) -> np.ndarray:
     """Return two_oases biome grid for E2 virtual-coordinate null comparison on uniform_control."""
     biomes, _ = _build_two_oases_biomes(width, height)
@@ -114,11 +171,10 @@ def get_virtual_gradient_biomes(width: int, height: int) -> np.ndarray:
 
 
 def generate_preset_map(map_cfg: MapConfig, r_multiplier: float = 1.0) -> MapData:
-    """Create deterministic MapData from preset specification."""
+    """Create deterministic MapData from preset specification (bitwise identical to v0.1a.2)."""
     w, h = map_cfg.width, map_cfg.height
     if map_cfg.preset == "uniform_control":
         biomes = np.full((h, w), BIOME_PLAINS, dtype=np.uint8)
-        # Mirror two_oases spawn regions so uniform_control starts with identical spatial layout!
         _, spawn_groups = _build_two_oases_biomes(w, h)
     elif map_cfg.preset == "two_oases":
         biomes, spawn_groups = _build_two_oases_biomes(w, h)
@@ -133,6 +189,15 @@ def generate_preset_map(map_cfg: MapConfig, r_multiplier: float = 1.0) -> MapDat
     move_cost_mult = BIOME_MOVE_COST_MULT[biomes].copy()
     passable = BIOME_PASSABLE[biomes].copy()
 
+    elevation, temperature_base, moisture, river_mask = build_preset_reference_layers(
+        map_cfg.preset, biomes
+    )
+    comp_id, comp_sizes = _compute_8_components(passable)
+    spawn_comp_ids = [
+        int(comp_id[int(grp[0, 0]), int(grp[0, 1])]) if grp.shape[0] > 0 else 0
+        for grp in spawn_groups
+    ]
+
     return MapData(
         width=w,
         height=h,
@@ -143,4 +208,16 @@ def generate_preset_map(map_cfg: MapConfig, r_multiplier: float = 1.0) -> MapDat
         move_cost_mult=move_cost_mult,
         passable=passable,
         spawn_groups=spawn_groups,
+        elevation=elevation,
+        temperature_base=temperature_base,
+        moisture=moisture,
+        river_mask=river_mask,
+        component_id=comp_id,
+        spawn_component_ids=spawn_comp_ids,
+        metadata={
+            "mode": "preset",
+            "preset": map_cfg.preset,
+            "n_components": len(comp_sizes),
+            "component_sizes": comp_sizes,
+        },
     )

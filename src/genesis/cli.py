@@ -1,4 +1,4 @@
-"""CLI entry point for Genesis Epoch 1 v0.1a."""
+"""CLI entry point for Genesis Epoch 1 v0.1b."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from genesis.experiments import (
     run_e3_prime_drought_deep,
     run_e4_order_sensitivity,
 )
+from genesis.worldgen.preview import render_config_map_preview
 
 
 def _cmd_run(args: argparse.Namespace) -> None:
@@ -68,8 +69,36 @@ def _cmd_branch(args: argparse.Namespace) -> None:
     print(f"Branch '{args.name}' finished: tick={state.tick}, n_alive={state.n_alive}, out={out_dir}")
 
 
+def _cmd_map_preview(args: argparse.Namespace) -> None:
+    cfg = SimConfig.from_yaml(args.config) if args.config else SimConfig()
+    if args.mode is not None:
+        cfg.map.mode = args.mode
+    if args.preset is not None:
+        cfg.map.preset = args.preset
+    if args.archetype is not None:
+        cfg.map.procedural.world_archetype = args.archetype
+    if args.seed is not None:
+        cfg.map.map_seed = args.seed
+    if args.size is not None:
+        cfg.map.width = args.size
+        cfg.map.height = args.size
+    cfg.validate()
+
+    out_path, m = render_config_map_preview(
+        cfg,
+        args.out,
+        delta_t=args.delta_t,
+        delta_m=args.delta_m,
+    )
+    print(
+        f"Saved map preview to {out_path} "
+        f"(mode={cfg.map.mode}, archetype={cfg.map.procedural.world_archetype}, "
+        f"components={m.metadata.get('n_components')}, has_island_spawn={m.metadata.get('has_island_spawn')})"
+    )
+
+
 def _cmd_benchmark(args: argparse.Namespace) -> None:
-    res = run_benchmarks(ticks=args.ticks)
+    res = run_benchmarks(ticks=args.ticks, n_seeds=args.n_seeds)
     print(json.dumps(res, indent=2))
 
 
@@ -103,6 +132,9 @@ def _cmd_experiment(args: argparse.Namespace) -> None:
 def _cmd_plot(args: argparse.Namespace) -> None:
     import csv
 
+    import matplotlib
+
+    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     csv_path = Path(args.run_dir) / "metrics.csv"
@@ -136,7 +168,7 @@ def _cmd_plot(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="genesis", description="Genesis Epoch 1 v0.1a CLI")
+    parser = argparse.ArgumentParser(prog="genesis", description="Genesis Epoch 1 v0.1b CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_run = sub.add_parser("run", help="Execute a single simulation run")
@@ -158,8 +190,21 @@ def main(argv: list[str] | None = None) -> None:
     p_br.add_argument("--out", type=str, required=True)
     p_br.set_defaults(func=_cmd_branch)
 
-    p_bench = sub.add_parser("benchmark", help="Run 100 / 1000 / 10000 agent benchmarks")
-    p_bench.add_argument("--ticks", type=int, default=100)
+    p_mp = sub.add_parser("map-preview", help="Render 4/5-panel PNG preview of a worldgen map")
+    p_mp.add_argument("--config", type=str, default=None)
+    p_mp.add_argument("--mode", type=str, choices=["preset", "procedural", "hybrid"], default=None)
+    p_mp.add_argument("--preset", type=str, default=None)
+    p_mp.add_argument("--archetype", type=str, choices=["natural", "isolated_island"], default=None)
+    p_mp.add_argument("--seed", type=int, default=None)
+    p_mp.add_argument("--size", type=int, default=None)
+    p_mp.add_argument("--delta-t", type=float, default=0.0)
+    p_mp.add_argument("--delta-m", type=float, default=0.0)
+    p_mp.add_argument("--out", type=str, required=True)
+    p_mp.set_defaults(func=_cmd_map_preview)
+
+    p_bench = sub.add_parser("benchmark", help="Run active-biology 100 / 1,000 / 10,000 agent benchmarks (95%% CI, us/agent)")
+    p_bench.add_argument("--ticks", type=int, default=60)
+    p_bench.add_argument("--n-seeds", type=int, default=5)
     p_bench.set_defaults(func=_cmd_benchmark)
 
     p_exp = sub.add_parser("experiment", help="Run E1..E4, E2', E3', B1_ablation, or B2_behavior")

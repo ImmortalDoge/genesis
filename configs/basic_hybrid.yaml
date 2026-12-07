@@ -1,0 +1,12 @@
+tier: basic
+map_seed: 42
+sim_seed: 0
+horizon: 1000
+mode: hybrid
+preset: two_oases
+preset_blend: 0.5
+climate_profile: temperate
+spawn_mode: multi_focus
+map_size: 64
+initial_population: 200
+quick_shock: none

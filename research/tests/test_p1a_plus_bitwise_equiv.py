@@ -13,7 +13,7 @@ import hashlib
 import numpy as np
 import pytest
 
-from genesis.core.state import _canonical_bytes, compute_state_hash
+from genesis.core.state import _canonical_bytes, compute_v01a2_compat_hash
 from research.prototypes.a0_genesis_baseline import GenesisBaselinePrototype
 from research.prototypes.a1_plus_legacy_rng import GenesisP1aPlusPrototype
 from research.prototypes.common import ScenarioSpec
@@ -81,7 +81,7 @@ def test_p1a_plus_matches_v01a2_bitwise_state_hash_1000_ticks(preset: str, seed:
     a1p.setup(spec)
 
     assert a0.state is not None and a1p.state is not None
-    assert compute_state_hash(a0.state) == _compute_v01a2_compatible_hash(a1p.state)
+    assert compute_v01a2_compat_hash(a0.state) == _compute_v01a2_compatible_hash(a1p.state)
 
     for _ in range(1000):
         r0 = a0.step()
@@ -96,7 +96,7 @@ def test_p1a_plus_matches_v01a2_bitwise_state_hash_1000_ticks(preset: str, seed:
         assert r0.act_rest == r1.act_rest
 
     # Full canonical v0.1a.2 SHA-256 hash comparison (all arrays, free_slots, PRNG, ledgers)
-    assert compute_state_hash(a0.state) == _compute_v01a2_compatible_hash(a1p.state)
+    assert compute_v01a2_compat_hash(a0.state) == _compute_v01a2_compatible_hash(a1p.state)
     # Also verify O(1) lineage_counts matches np.unique exactly!
     expected_lin = int(np.unique(a0.state.lineage_id[a0.state.alive]).size) if a0.state.n_alive > 0 else 0
     assert a1p.state.active_lineages == expected_lin

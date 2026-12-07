@@ -1,6 +1,6 @@
 # Genesis Эпоха 1 — Спецификация и план реализации `v0.1b`
 
-> **Статус:** спецификация `v0.1b` обновлена с учётом утверждённого [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md) (`Accepted`, `07.12.2026`); перед стартом реализации требуется подтверждение владельца по 3 открытым пунктам раздела 5.  
+> **Статус:** утверждён к реализации в ветке `feat/v0.1b` (`07.12.2026`, с учётом утверждённого [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md) и всех решений раздела 5).  
 > **Базовая версия:** `genesis-epoch1-v0.1a.2` (`schema_version = 1.2`, `semantics_version = 1.0`, коммит `27287a6`).  
 > **Целевая версия:** `genesis-epoch1-v0.1b` (`schema_version = 1.3`, `semantics_version = 1.0`, `__version__ = "0.1.0b0"`, дата проектирования: `07.12.2026`).  
 > **Связанные документы:** [epoch1-spec.md](epoch1-spec.md), [SIMULATION_REFERENCE.md](SIMULATION_REFERENCE.md), [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md), [04-evolution-plan-and-roadmap-updates.md](docs/evaluation/04-evolution-plan-and-roadmap-updates.md), [reports/README.md](reports/README.md).
@@ -44,7 +44,9 @@ $$E_{\text{hyb}} = \text{clip}_{[0,1]}\!\big(\beta \cdot E_{\text{preset}} + (1 
 - Многооктавный когерентный 2D-шум (градиентный шум Перлина / fBm[^fbm] на чистом NumPy, без сторонних C-библиотек, с таблицей перестановок от `map_seed`):
   $$f_{\text{fBm}}(x, y) = \frac{\sum_{k=0}^{O-1} p^k \cdot N\!\left(\frac{x \cdot \ell^k}{\lambda_0},\; \frac{y \cdot \ell^k}{\lambda_0}\right)}{\sum_{k=0}^{O-1} p^k}$$
 - Лёгкое искажение координат (domain warping[^warp]) с амплитудой `warp_strength` для естественной геометрии хребтов и долин.
-- Нормировка в $[0, 1]$ и степенное перераспределение высот: $E \leftarrow E^{\gamma_e}$ (`elevation_exponent = 1.15`, чтобы равнины занимали достаточную площадь, а пики оставались выразительными).
+- Квантильная нормировка высот в $[0, 1]$ (гарантирует стабильные доли воды и горных барьеров на любом `map_seed`) + опциональный архетип **`world_archetype = "natural" | "isolated_island"`**:
+  - `natural` *(по умолчанию)*: естественный рельеф с континентами, заливами, озёрами и редкими естественными изолированными островами;
+  - `isolated_island`: гарантированная (100%) генерация материка и крупного изолированного острова («эффект Австралии»), разделённых непроходимым водным проливом, с посадкой отдельного стартового очага на остров для экспериментов по независимой эволюции.
 
 #### Слой 2 — Базовая температура `temperature_base` $T_{\text{base}}(y, x)$ (в °C)
 $$T_{\text{base}}(y, x) = T_{\text{north}} + (T_{\text{south}} - T_{\text{north}}) \cdot \frac{y}{H - 1} - \Gamma_{\text{lapse}} \cdot \max\!\big(0,\; E(y, x) - e_{\text{ref}}\big) + \sigma_T \cdot N_T(x, y)$$
@@ -63,20 +65,21 @@ $$T_{\text{base}}(y, x) = T_{\text{north}} + (T_{\text{south}} - T_{\text{north}
      - на равнинах и низинах $W_{\text{air}}$ постепенно восстанавливается (`moisture_recovery`) к фону.
    - К орографической влажности добавляется мягкий fBm-шум (`moisture_noise_weight`), а жара усиливает испарение (`evap_coeff * max(0, T_base - 20)`).
 2. **Трассировка рек (`river_mask`, `flow_accum`):**
-   - Алгоритм **Priority-Flood**[^pflood] (сложность $O(WH \log(WH))$, $< 2$ мс для `64×64`) устраняет мелкие ложные ямки рельефа.
-   - По подготовленному рельефу строится сток D8 (каждая клетка сбрасывает локальные осадки + пришедший сток в самого низкого из 8 соседей) и считается накопление стока `flow_accum`.
-   - Проходимые клетки с `flow_accum >= flow_threshold` (либо верхний квантиль `river_quantile`) образуют русла рек (`river_mask = True`).
+   - Алгоритм **Priority-Flood**[^pflood] (сложность $O(WH \log(WH))$, $< 2$ мс для `64×64`) устраняет мелкие ложные ямки рельефа; сток направлен к границам карты и к клеткам глубокой воды ($E < e_{\text{sea}}$).
+   - По подготовленному рельефу строится сток D8 (каждая сухопутная клетка сбрасывает локальные осадки + пришедший сток в самого низкого из 8 соседей) и считается накопление стока `flow_accum` (в клетках `water` реки останавливаются на береговой линии).
+   - Сухопутные проходимые клетки с `flow_accum >= threshold` (масштабируемый порог по линейному размеру карты с привязкой к `river_quantile`) образуют русла рек (`river_mask = True`).
 3. **Речной приток влажности:** по евклидову расстоянию до русел $d_{\text{river}}$ (`scipy.ndimage.distance_transform_edt`):
    $$M_{\text{final}}(y, x) = \text{clip}_{[0,1]}\!\left(M_{\text{oro}}(y, x) + \alpha_{\text{river}} \cdot \exp\!\left(-\frac{d_{\text{river}}(y, x)^2}{2 \sigma_{\text{river}}^2}\right)\right)$$
 
-#### Слой 4 — Детерминированная классификация 6 биомов
+#### Слой 4 — Детерминированная классификация 7 биомов (`BIOME_WATER = 6`)
 Правила применяются строго сверху вниз (все пороги настраиваются в `advanced`):
-1. Если $E \ge e_{\text{barrier}}$ или ($e_{\text{sea}} > 0$ и $E < e_{\text{sea}}$) → **`0: barrier`** (непроходимые хребты / глубокая вода).
-2. Иначе если `river_mask[y, x]` или ($d_{\text{river}} \le r_{\text{oasis}}$ и $E < e_{\text{highlands}}$ и $T_{\text{base}} \ge T_{\text{oasis\_min}}$) → **`5: river_oasis`**.
-3. Иначе если $E \ge e_{\text{highlands}}$ или $T_{\text{base}} < T_{\text{cold\_highlands}}$ → **`2: highlands`**.
-4. Иначе если $M_{\text{final}} < m_{\text{arid}}$ → **`1: arid`**.
-5. Иначе если $M_{\text{final}} \ge m_{\text{forest}}$ и $T_{\text{base}} \in [T_{\text{forest\_min}}, T_{\text{forest\_max}}]$ → **`4: forest_fertile`**.
-6. Иначе → **`3: plains`**.
+1. Если $e_{\text{sea}} > 0$ и $E < e_{\text{sea}}$ → **`6: water`** (глубокая непроходимая вода: моря, проливы, глубокие озёра; $K=0, r=0, \text{max\_density}=0, \text{passable}=\text{False}$). На пресетах `v0.1a` 0 клеток `water`, побитовая совместимость с `v0.1a.2` сохраняется на 100%.
+2. Иначе если $E \ge e_{\text{barrier}}$ → **`0: barrier`** (непроходимые горные хребты).
+3. Иначе если `river_mask[y, x]` или ($d_{\text{river}} \le r_{\text{oasis}}$ и $E < e_{\text{highlands}}$ и $T_{\text{base}} \ge T_{\text{oasis\_min}}$) → **`5: river_oasis`**.
+4. Иначе если $E \ge e_{\text{highlands}}$ или $T_{\text{base}} < T_{\text{cold\_highlands}}$ → **`2: highlands`**.
+5. Иначе если $M_{\text{final}} < m_{\text{arid}}$ → **`1: arid`**.
+6. Иначе если $M_{\text{final}} \ge m_{\text{forest}}$ и $T_{\text{base}} \in [T_{\text{forest\_min}}, T_{\text{forest\_max}}]$ → **`4: forest_fertile`**.
+7. Иначе → **`3: plains`**.
 
 ### 1.2. Сводная таблица дефолтных параметров `ProceduralMapConfig`
 
@@ -100,9 +103,12 @@ $$T_{\text{base}}(y, x) = T_{\text{north}} + (T_{\text{south}} - T_{\text{north}
 | `river_quantile` | `0.955` | `(0.8, 0.999)` | Квантиль `flow_accum` для выделения русел рек (~4.5% клеток) |
 | `river_moisture_gain` ($\alpha_{\text{river}}$) | `0.45` | `≥ 0` | Приток влажности от речного русла |
 | `river_moisture_sigma` ($\sigma_{\text{river}}$) | `3.0` | `> 0` (кл.) | Ширина речного буфера влажности |
-| `e_sea` | `0.0` *(на согласование)* | `[0, e_highlands)` | Уровень непроходимой глубокой воды (`0.0` = выключено) |
-| `e_highlands` | `0.68` | `(e_sea, e_barrier)` | Нижняя граница нагорий |
-| `e_barrier` | `0.86` | `(e_highlands, 1.0]` | Нижняя граница непроходимых горных хребтов |
+| `e_sea` | `0.12` | `[0, e_highlands)` | Уровень глубокой непроходимой воды (`6: water`; при квантильной нормировке ~12% карты) |
+| `e_highlands` | `0.72` | `(e_sea, e_barrier)` | Нижняя граница нагорий |
+| `e_barrier` | `0.88` | `(e_highlands, 1.0]` | Нижняя граница непроходимых горных хребтов (`0: barrier`, ~12% карты) |
+| `world_archetype` | `"natural"` | `natural \| isolated_island` | Обычный мир (редкие естественные острова) или 100% генерация материк + изолированный остров |
+| `spawn_mode` | `"multi_focus"` | `multi_focus \| clustered \| dispersed` | Режим стартового расселения (`multi_focus`: 2–3 очага) |
+| `spawn_on_islands` | `True` | `bool` | Разрешить посадку отдельного очага `multi_focus` на крупный изолированный остров (вместимость $\ge 2 N_{\text{focus}}$) |
 | `m_arid` / `m_forest` | `0.33` / `0.62` | `0 < m_arid < m_forest < 1` | Пороги влажности для `arid` и `forest_fertile` |
 | `t_cold_highlands` | `4.0` | °C | Порог холодных предгорий |
 | `t_forest_min` / `t_forest_max` | `7.0` / `27.0` | °C | Температурное окно лесов |
@@ -175,40 +181,33 @@ quick_shock: none           # none | drought_global | drought_local | blight | w
 
 ## 3. Климатический сдвиг (`ΔT` и событие `climate_shift` в `EventEngine`)
 
-### 3.1. Рекомендуемая формула (Вариант A — пространственная асимметричная TPC[^tpc])
+### 3.1. Утверждённая формула по умолчанию (`D-lite`, `mode: "tpc_moisture"`)
 
-В каждой клетке $(y, x)$ на тике $t$ текущая температура:
-$$T(y, x, t) = T_{\text{base}}(y, x) + \Delta T(y, x, t)$$
-где $\Delta T(y, x, t)$ — сумма вкладов всех активных в этой клетке событий `climate_shift` (температурные аномалии аддитивны).
+В каждой клетке $(y, x)$ на тике $t$ текущая температура и сдвиг влажности:
+$$T(y, x, t) = T_{\text{base}}(y, x) + \Delta T(y, x, t), \qquad M_{\text{eff}}(y, x, t) = \text{clip}_{[0, 1]}\!\big(M(y, x) + \Delta M(y, x, t)\big)$$
+где $\Delta T$ и опциональный $\Delta M$ — суммы вкладов всех активных событий `climate_shift`.
 
-Базовая асимметричная тепловая функция пригодности $\Phi(T) \in (0, 1]$ вокруг оптимума $T_{\text{opt}}$ (`18.0°C`):
-$$\Phi(T) = \begin{cases} \exp\!\left(-\dfrac{(T - T_{\text{opt}})^2}{2\,\sigma_{\text{cold}}^2}\right), & T \le T_{\text{opt}} \quad (\text{холодная ветвь}) \\[10pt] \exp\!\left(-\dfrac{(T - T_{\text{opt}})^2}{2\,\sigma_{\text{warm}}^2}\right), & T > T_{\text{opt}} \quad (\text{жаркая ветвь}) \end{cases}$$
-с асимметрией **$\sigma_{\text{warm}} = 9.0^\circ\text{C} < \sigma_{\text{cold}} = 14.0^\circ\text{C}$** (перегрев угнетает растительность быстрее охлаждения).
-
-Относительный климатический множитель (сохраняет точное тождество $m_{\text{TPC}} = 1.0$ при $\Delta T = 0$, не искажая `v0.1a.2`):
-$$m_{\text{TPC}}(y, x, t) = \text{clip}_{[m_{\min},\, m_{\max}]}\!\left(\frac{\Phi\!\big(T_{\text{base}}(y, x) + \Delta T(y, x, t)\big)}{\max\big(\Phi_{\text{floor}},\; \Phi(T_{\text{base}}(y, x))\big)}\right)$$
-Дефолты: $\Phi_{\text{floor}} = 0.05$, $m_{\min} = 0.05$, $m_{\max} = 1.50$.
-
-Раздельное влияние на скорость роста $r$ и потолок биомассы $K$ (рост реагирует на климат сильнее, чем ёмкость):
-$$m_{r,\text{climate}} = \big(m_{\text{TPC}}\big)^{\alpha_r}, \qquad m_{K,\text{climate}} = \big(m_{\text{TPC}}\big)^{\alpha_K}$$
-Дефолты: $\alpha_r = 1.0$, $\alpha_K = 0.6$.
+1. Базовая асимметричная тепловая функция пригодности $\Phi(T) \in (0, 1]$ вокруг оптимума $T_{\text{opt}}$ (`18.0°C`, $\sigma_{\text{warm}} = 9.0^\circ\text{C} < \sigma_{\text{cold}} = 14.0^\circ\text{C}$):
+   $$\Phi(T) = \begin{cases} \exp\!\left(-\dfrac{(T - T_{\text{opt}})^2}{2\,\sigma_{\text{cold}}^2}\right), & T \le T_{\text{opt}} \\[10pt] \exp\!\left(-\dfrac{(T - T_{\text{opt}})^2}{2\,\sigma_{\text{warm}}^2}\right), & T > T_{\text{opt}} \end{cases}, \qquad m_{\text{TPC}} = \frac{\Phi(T_{\text{base}} + \Delta T)}{\max\big(\Phi_{\text{floor}},\; \Phi(T_{\text{base}})\big)}$$
+2. **Водный лимит бонуса роста** (закон Либиха при $m_{\text{TPC}} > 1$; предотвращает ложный «расцвет пустыни» при похолодании):
+   $$m_{\text{lim}} = \begin{cases} 1 + (m_{\text{TPC}} - 1) \cdot M_{\text{eff}}^{\beta_w}, & m_{\text{TPC}} > 1 \\ m_{\text{TPC}}, & m_{\text{TPC}} \le 1 \end{cases}$$
+3. **Аридизация от жары и речной буфер (VPD-фактор)** + прямой вклад $\Delta M$:
+   $$m_{\text{vpd}} = \exp\!\Big(-\kappa_{\text{vpd}} \cdot \max(0,\; \Delta T) \cdot \big(1 - M_{\text{eff}}\big)\Big), \qquad m_{\text{moist}} = \exp\!\big(\kappa_m \cdot \Delta M\big)$$
+   $$m_{\text{climate}}(y, x, t) = \text{clip}_{[m_{\min},\, m_{\max}]}\!\big(m_{\text{lim}} \cdot m_{\text{vpd}} \cdot m_{\text{moist}}\big)$$
+   Дефолты: $\Phi_{\text{floor}} = 0.05$, $m_{\min} = 0.05$, $m_{\max} = 1.50$, $\beta_w = 1.0$, $\kappa_{\text{vpd}} = 0.05$, $\kappa_m = 1.0$. При $\Delta T = 0, \Delta M = 0$ строго $m_{\text{climate}} \equiv 1.0$.
+4. Раздельное влияние на скорость роста $r$ и потолок биомассы $K$:
+   $$m_{r,\text{climate}} = \big(m_{\text{climate}}\big)^{\alpha_r}, \qquad m_{K,\text{climate}} = \big(m_{\text{climate}}\big)^{\alpha_K}$$
+   Дефолты: $\alpha_r = 1.0$, $\alpha_K = 0.6$.
 
 Итоговые эффективные параметры клетки на шаге среды (`step_environment_kernel`):
 $$K_{\text{eff}} = \max\!\big(0,\; K_{\text{base}} \cdot m_{K,\text{event}} \cdot m_{K,\text{climate}}\big), \qquad r_{\text{eff}} = \max\!\big(0,\; r_{\text{base}} \cdot S(t) \cdot m_{r,\text{event}} \cdot m_{r,\text{climate}}\big)$$
 *(В коде `r_base` уже включает глобальный `r_multiplier`.)*
 
-**Контрольные значения при сдвиге `±6°C`:**
-
-| Зона карты | $T_{\text{base}}$ | Потепление `+6°C` → $m_r$ / $m_K$ | Похолодание `−6°C` → $m_r$ / $m_K$ | Экологический эффект |
-|---|---:|---:|---:|---|
-| Холодный север / предгорья | `6°C` | **`1.32` / `1.18`** | `0.63` / `0.76` | Север оттаивает при потеплении и промерзает при похолодании |
-| Умеренный пояс (оптимум) | `18°C` | `0.80` / `0.87` | `0.91` / `0.95` | Асимметрия: перегрев `+6°C` бьёт сильнее похолодания `−6°C` |
-| Жаркий юг | `26°C` | **`0.44` / `0.61`** | `1.45` / `1.25` | Жаркий юг деградирует при потеплении; климатический оптимум сдвигается к северу |
-
-### 3.2. Альтернативный упрощённый режим (Вариант B — опция `mode: "uniform_asymmetric"`)
-Для тестов без пространственной зависимости от $T_{\text{base}}$ в `EventSpec.params` можно предусмотреть дополнительный режим `mode: "uniform_asymmetric"`:
-$$m_{\text{uni}} = \begin{cases} \exp(-k_{\text{warm}} \cdot \Delta T), & \Delta T > 0 \\ \exp(-k_{\text{cold}} \cdot |\Delta T|), & \Delta T \le 0 \end{cases}$$
-с дефолтами $k_{\text{warm}} = 0.12$, $k_{\text{cold}} = 0.07$ и тем же разделением $(\alpha_r, \alpha_K)$. По умолчанию используется **Вариант A (`mode: "tpc"`)**.
+### 3.2. Альтернативные режимы для абляций и контроля
+- **`mode: "tpc"`** (чистый Вариант A: эквивалент `D-lite` при $\beta_w = 0, \kappa_{\text{vpd}} = 0, \Delta M = 0$) — для изоляции чистого температурного эффекта.
+- **`mode: "uniform_asymmetric"`** (Вариант B) — пространственно-однородный контроль:
+  $$m_{\text{uni}} = \begin{cases} \exp(-k_{\text{warm}} \cdot \Delta T), & \Delta T > 0 \\ \exp(-k_{\text{cold}} \cdot |\Delta T|), & \Delta T \le 0 \end{cases}$$
+  с дефолтами $k_{\text{warm}} = 0.12$, $k_{\text{cold}} = 0.07$. По умолчанию используется **`mode: "tpc_moisture"` (`D-lite`)**.
 
 ### 3.3. Временной профиль `climate_shift` и замкнутость балансов
 Параметры события `type: "climate_shift"` в `EventSpec`:
@@ -260,11 +259,13 @@ $$m_{\text{uni}} = \begin{cases} \exp(-k_{\text{warm}} \cdot \Delta T), & \Delta
 
 ---
 
-## 5. Пункты на согласование перед реализацией
+## 5. Утверждённые решения владельца (`07.12.2026`)
 
-1. **Формула `climate_shift`:** утверждаем **Вариант A** (пространственная асимметричная TPC от $T_{\text{base}} + \Delta T$ с дефолтами $T_{\text{opt}} = 18^\circ\text{C}$, $\sigma_{\text{cold}} = 14^\circ\text{C}$, $\sigma_{\text{warm}} = 9^\circ\text{C}$, $\alpha_r = 1.0$, $\alpha_K = 0.6$, плюс опция `uniform_asymmetric`)?
-2. **Водоёмы (`e_sea`) в процедурном режиме:** по умолчанию оставить `e_sea = 0.0` (тогда `barrier` — только горные хребты, а вода — проходимые `river_oasis`), или включить `e_sea ≈ 0.08` (глубокие непроходимые озёра/море тоже кодируются как `barrier`)?
-3. **Проверочный эксперимент после реализации:** после прохождения `pytest` и визуальной проверки карт через `map-preview` — запускать ли проверочную серию (например, парный A/B `climate_shift` на процедурных картах с отчётом `reports/07_12_26-...md`), или на этом этапе ограничиться реализацией `v0.1b`, тестами, превью-картами и обновлением `SIMULATION_REFERENCE.md`?
+1. **Формула `climate_shift`:** утверждён **`D-lite` (`mode: "tpc_moisture"`)** по умолчанию (TPC + водный лимит бонуса $\beta_w = 1.0$ + VPD-аридизация $\kappa_{\text{vpd}} = 0.05$ + опциональный `delta_m`), с поддержкой `tpc` и `uniform_asymmetric` для абляций/контроля.
+2. **Водоёмы и острова:** добавляется отдельный 7-й биом **`6: water`** (`BIOME_WATER = 6`, непроходимый); квантильная нормировка высот (`e_sea = 0.12`, `e_barrier = 0.88`); режим `world_archetype = "natural"` (редкие естественные острова) и `world_archetype = "isolated_island"` (100% генерация материк + изолированный остров для экспериментов по независимой эволюции).
+3. **Стартовый спавн:** `spawn_mode = "multi_focus"` по умолчанию (`clustered` и `dispersed` доступны в `advanced`); `spawn_on_islands = True` для посадки отдельного очага на крупные изолированные острова.
+4. **Границы релиза `v0.1b`:** рефакторинг `experiments.py` + `Parquet` (`ENG-05`) выносится в отдельный PR сразу после `v0.1b`.
+5. **Проверочный эксперимент:** обязателен после реализации и тестов (парный A/B `climate_shift` на процедурных картах + демонстрационный прогон `isolated_island`, отчёт в `reports/`).
 
 ---
 

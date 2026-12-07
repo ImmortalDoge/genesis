@@ -1,0 +1,35 @@
+tier: advanced
+sim_seed: 0
+horizon: 1000
+activation_order: random
+r_multiplier: 1.0
+map:
+  width: 64
+  height: 64
+  mode: procedural
+  map_seed: 42
+  procedural:
+    octaves: 4
+    base_scale: 24.0
+    persistence: 0.50
+    lacunarity: 2.0
+    warp_strength: 0.25
+    quantile_elevation: true
+    world_archetype: natural
+    t_north: 6.0
+    t_south: 26.0
+    lapse_rate: 18.0
+    wind_dir: west
+    base_moisture: 0.65
+    orographic_gain: 2.2
+    river_quantile: 0.955
+    e_sea: 0.12
+    e_highlands: 0.72
+    e_barrier: 0.88
+    spawn_mode: multi_focus
+    spawn_foci: 3
+    spawn_on_islands: true
+population:
+  initial_count: 200
+  pool_capacity: 20000
+  pool_auto_grow: false

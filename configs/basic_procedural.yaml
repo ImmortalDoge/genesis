@@ -1,0 +1,11 @@
+tier: basic
+map_seed: 42
+sim_seed: 0
+horizon: 1000
+mode: procedural
+climate_profile: temperate
+world_archetype: natural
+spawn_mode: multi_focus
+map_size: 64
+initial_population: 200
+quick_shock: none

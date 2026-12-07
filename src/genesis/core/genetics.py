@@ -23,7 +23,7 @@ GENE_NAMES: tuple[str, ...] = (
 )
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def reflect_01(x: float) -> float:
     """Reflect a real value into [0.0, 1.0] without boundary pile-up."""
     while x < 0.0 or x > 1.0:
@@ -34,27 +34,27 @@ def reflect_01(x: float) -> float:
     return x
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def vision_radius_cont(g_vision: float, r_min: float, r_span: float) -> float:
     return r_min + r_span * g_vision
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def energy_max_from_gene(g_storage: float, e_max_min: float, e_max_span: float) -> float:
     return e_max_min + e_max_span * g_storage
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def move_base_from_gene(g_mobility: float, move_base_max: float, move_base_span: float) -> float:
     return move_base_max - move_base_span * g_mobility
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def harvest_rate_from_gene(g_mobility: float, harvest_max: float, harvest_span: float) -> float:
     return harvest_max - harvest_span * g_mobility
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def metabolism_from_genes(
     g_vision: float,
     g_storage: float,
@@ -71,7 +71,7 @@ def metabolism_from_genes(
     return m0 + c_v * (r_cont**1.5) + c_s * e_max
 
 
-@nb.njit(fastmath=False, parallel=False)
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def mutate_genome_into(
     parent_genome: np.ndarray,
     child_genome: np.ndarray,

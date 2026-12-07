@@ -1,4 +1,4 @@
-"""Chronicle anomaly detector (stored separately from canonical state hash)."""
+"""Chronicle anomaly detector with O(1) lineage extinction tracking (P1a)."""
 
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ class Chronicle:
     drop_frac: float = 0.30
     records: list[dict[str, Any]] = field(default_factory=list)
     _pop_window: deque[tuple[int, int]] = field(default_factory=deque)
-    _known_lineages: set[int] = field(default_factory=set)
+    _prev_active_lineages: int = 0
     _extinct_logged: bool = False
     _last_drop_tick: int = -1000
 
     def initialize(self, state: WorldState) -> None:
-        self._known_lineages = set(int(v) for v in np.unique(state.lineage_id[state.alive]))
+        self._prev_active_lineages = int(state.active_lineages)
         self._pop_window.clear()
         self._pop_window.append((state.tick, state.n_alive))
         self._extinct_logged = state.n_alive == 0
@@ -65,22 +65,21 @@ class Chronicle:
                     }
                 )
 
-        # Lineage extinction tracking
-        if stats.n_alive > 0:
-            alive_lin = set(int(v) for v in np.unique(state.lineage_id[state.alive]))
-        else:
-            alive_lin = set()
-        extinct_now = self._known_lineages - alive_lin
-        if extinct_now:
-            self._known_lineages = alive_lin
+        # O(1) lineage extinction tracking via incremental active_lineages (P1a)
+        cur_lin = int(stats.active_lineages)
+        if cur_lin < self._prev_active_lineages:
+            extinct_cnt = self._prev_active_lineages - cur_lin
+            self._prev_active_lineages = cur_lin
             self.records.append(
                 {
                     "tick": t,
                     "kind": "lineages_extinct",
-                    "count": len(extinct_now),
-                    "remaining": len(alive_lin),
+                    "count": extinct_cnt,
+                    "remaining": cur_lin,
                 }
             )
+        elif cur_lin > self._prev_active_lineages:
+            self._prev_active_lineages = cur_lin
 
         if stats.n_alive == 0 and not self._extinct_logged:
             self._extinct_logged = True
@@ -91,6 +90,3 @@ class Chronicle:
         with open(path, "w", encoding="utf-8") as f:
             for rec in self.records:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-
-
-import numpy as np  # noqa: E402

@@ -1,4 +1,4 @@
-"""Biome constants, lookup tables, and ecological viability calculations."""
+"""Biome constants, lookup tables, and ecological viability calculations (Epoch 1 v0.1b)."""
 
 from __future__ import annotations
 
@@ -15,8 +15,9 @@ BIOME_HIGHLANDS = 2
 BIOME_PLAINS = 3
 BIOME_FOREST_FERTILE = 4
 BIOME_RIVER_OASIS = 5
+BIOME_WATER = 6
 
-NUM_BIOMES = 6
+NUM_BIOMES = 7
 
 BIOME_NAMES: tuple[str, ...] = (
     "barrier",
@@ -25,13 +26,16 @@ BIOME_NAMES: tuple[str, ...] = (
     "plains",
     "forest_fertile",
     "river_oasis",
+    "water",
 )
 
-BIOME_K_BASE = np.array([0.0, 1.5, 3.0, 4.0, 7.0, 12.0], dtype=np.float64)
-BIOME_R_BASE = np.array([0.0, 0.08, 0.12, 0.15, 0.20, 0.30], dtype=np.float64)
-BIOME_MAX_DENSITY = np.array([0, 3, 3, 6, 8, 12], dtype=np.int32)
-BIOME_MOVE_COST_MULT = np.array([np.inf, 1.2, 1.5, 1.0, 1.1, 1.0], dtype=np.float64)
-BIOME_PASSABLE = np.array([False, True, True, True, True, True], dtype=np.bool_)
+BIOME_NAME_TO_ID: dict[str, int] = {name: idx for idx, name in enumerate(BIOME_NAMES)}
+
+BIOME_K_BASE = np.array([0.0, 1.5, 3.0, 4.0, 7.0, 12.0, 0.0], dtype=np.float64)
+BIOME_R_BASE = np.array([0.0, 0.08, 0.12, 0.15, 0.20, 0.30, 0.0], dtype=np.float64)
+BIOME_MAX_DENSITY = np.array([0, 3, 3, 6, 8, 12, 0], dtype=np.int32)
+BIOME_MOVE_COST_MULT = np.array([np.inf, 1.2, 1.5, 1.0, 1.1, 1.0, np.inf], dtype=np.float64)
+BIOME_PASSABLE = np.array([False, True, True, True, True, True, False], dtype=np.bool_)
 
 
 @dataclass(frozen=True)
