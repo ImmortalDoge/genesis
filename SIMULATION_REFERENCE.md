@@ -1,12 +1,14 @@
 # Genesis — Единый справочник формул и настроек симуляции (Эпоха 1)
 
-> **Актуальная версия ядра:** `genesis-epoch1-v0.1a.2` (`schema_version = 1.2`, дата актуализации: 06.12.2026).  
-> **Назначение файла:** единый источник истины по всем математическим формулам, параметрам по умолчанию, единицам измерения и истории изменений между версиями (`v0.1a` → `v0.1a.1` → `v0.1a.2`). Каждая формула сопровождается простым объяснением.  
-> **Связанный код:** [config.py](src/genesis/config.py), [biomes.py](src/genesis/worldgen/biomes.py), [genetics.py](src/genesis/core/genetics.py), [environment.py](src/genesis/core/environment.py), [decision.py](src/genesis/core/decision.py), [engine.py](src/genesis/core/engine.py), [events.py](src/genesis/events.py).
+> **Актуальная версия ядра:** `genesis-epoch1-v0.1b` (`schema_version = 1.3`, `semantics_version = 1.0`, дата актуализации: 07.12.2026).  
+> **Назначение файла:** единый источник истины по всем математическим формулам, параметрам по умолчанию, единицам измерения и истории изменений между версиями (`v0.1a` → `v0.1a.1` → `v0.1a.2` → `v0.1b`). Каждая формула сопровождается простым объяснением.  
+> **Связанный код:** [config.py](src/genesis/config.py), [biomes.py](src/genesis/worldgen/biomes.py), [procedural.py](src/genesis/worldgen/procedural.py), [generator.py](src/genesis/worldgen/generator.py), [genetics.py](src/genesis/core/genetics.py), [environment.py](src/genesis/core/environment.py), [decision.py](src/genesis/core/decision.py), [engine.py](src/genesis/core/engine.py), [events.py](src/genesis/events.py).
 
 ---
 
-## 1. История версий параметров (`v0.1a` → `v0.1a.1` → `v0.1a.2`)
+## 1. История версий параметров (`v0.1a` → `v0.1a.1` → `v0.1a.2` → `v0.1b`)
+
+> **Важно про `v0.1b` (`schema_version = 1.3`, `semantics_version = 1.0`):** биология, генетика, старение Гомперца, Utility AI и порядок обращений к `RNG_AGENTS` **побитово идентичны `v0.1a.2`** (подтверждено `10/10` тестами SHA-256 на 1 000 тиках с активными `drought` и `blight`). В `v0.1b` добавлены: побитово-совместимые оптимизации `P1a + P1a+` (`KernelParams`, `alive_by_id` за $O(N)$, `lineage_counts` за $O(1)$, предвычисление 8 соседей с прежним RNG, `@njit(cache=True)`, полные `.npz`-снапшоты, опциональный `pool_auto_grow`), многослойный процедурный/гибридный `worldgen` с 7-м биомом `6: water` и архетипом `isolated_island`, двухуровневый YAML (`basic`/`advanced`) со строгой проверкой ключей и пространственный климатический сдвиг `climate_shift` (`D-lite` `tpc_moisture`).
 
 Чтобы было легко сравнивать старые и новые отчёты в `reports/`, все изменения параметров между версиями сведены в одну таблицу:
 
@@ -31,8 +33,11 @@
 | Параметр в коде | Символ | Значение (`v0.1a.2`) | Ед. | Простой смысл |
 |---|---|---:|---|---|
 | `map.width`, `map.height` | `W`, `H` | `64`, `64` | клетки | Размер ограниченной 2D-сетки (без зацикливания краёв) |
-| `map.preset` | — | `"two_oases"` | — | Пресет: `uniform_control`, `two_oases`, `north_south_gradient` |
+| `map.mode` | — | `"preset"` | — | Режим карты: `preset` (по умолчанию), `procedural`, `hybrid` (`preset_blend ∈ [0, 1]`) |
+| `map.preset` | — | `"two_oases"` | — | Пресет (`uniform_control`, `two_oases`, `north_south_gradient`) для `preset` и `hybrid` |
 | `map.map_seed` | — | `42` | — | Сид карты (отделён от `sim_seed` симуляции) |
+| `map.procedural.world_archetype` | — | `"natural"` | — | `"natural"` (редкие естественные острова) или `"isolated_island"` (100% материк + остров) |
+| `map.procedural.spawn_mode` | — | `"multi_focus"` | — | Режим стартового спавна: `multi_focus` (`3` очага, `spawn_on_islands=true`), `clustered`, `dispersed` |
 | `r_multiplier` | `r_mult` | `1.0` | — | Глобальный множитель скорости роста еды по всей карте |
 | `season.amplitude` | `A_season` | `0.75` | — | Глубина сезонной волны (летом `1 + A = 1.75×`, зимой `1 − A = 0.25×`) |
 | `season.period` | `T_season` | `100` | тик | Длина полного года (~50 тиков лета, ~50 тиков зимы) |
@@ -49,14 +54,21 @@
 | `2` | `highlands` | Да | `3.0` | `0.12` | `0.090` | `0.023` | `3` | `1.5` |
 | `1` | `arid` | Да | `1.5` | `0.08` | `0.030` | `0.008` | `3` | `1.2` |
 | `0` | `barrier` | Нет | `0.0` | `0.00` | `0.000` | `0.000` | `0` | `∞` |
+| `6` | `water` *(новое в `v0.1b`)* | Нет | `0.0` | `0.00` | `0.000` | `0.000` | `0` | `∞` |
 
 ### 2.3. Формулы обновления среды (`core/environment.py`)
 На каждом тике $t$:
 1. **Сезонный множитель:**
    $$S(t) = \max\left(S_{\min},\; 1 + A_{\text{season}} \cdot \sin\left(\frac{2\pi t}{T_{\text{season}}}\right)\right)$$
    *Пояснение:* плавная синусоида — полгода трава растёт быстрее обычного, полгода медленнее (до `S_trough = max(S_min, 1 − A_season) = 0.25`).
-2. **Эффективные потолок и скорость роста с учётом событий (`drought`):**
-   $$K_{\text{eff}} = \max(0,\; K_{\text{base}} \cdot m_{K,\text{event}}), \qquad r_{\text{eff}} = \max(0,\; r_{\text{base}} \cdot r_{\text{mult}} \cdot S(t) \cdot m_{r,\text{event}})$$
+2. **Эффективные потолок и скорость роста с учётом событий (`drought`) и климата (`climate_shift`, `v0.1b`):**
+   $$K_{\text{eff}} = \max(0,\; K_{\text{base}} \cdot m_{K,\text{event}} \cdot m_{K,\text{climate}}), \qquad r_{\text{eff}} = \max(0,\; r_{\text{base}} \cdot r_{\text{mult}} \cdot S(t) \cdot m_{r,\text{event}} \cdot m_{r,\text{climate}})$$
+   В режиме по умолчанию **`D-lite` (`climate.mode = "tpc_moisture"`)** при активном сдвиге $(\Delta T, \Delta M)$:
+   - $\Phi(T) = \exp\!\big(-\frac{(T - T_{\text{opt}})^2}{2\sigma^2}\big)$, где $T_{\text{opt}} = 18^\circ\text{C}$, $\sigma_{\text{cold}} = 14^\circ\text{C}$ ($T \le T_{\text{opt}}$), $\sigma_{\text{warm}} = 9^\circ\text{C}$ ($T > T_{\text{opt}}$); $m_{\text{TPC}} = \Phi(T_{\text{base}} + \Delta T) / \max(0.05, \Phi(T_{\text{base}}))$;
+   - водный лимит бонуса (закон Либиха при $m_{\text{TPC}} > 1$): $m_{\text{lim}} = 1 + (m_{\text{TPC}} - 1) \cdot M_{\text{eff}}^{\beta_w}$ ($\beta_w = 1.0$, $M_{\text{eff}} = \text{clip}_{[0,1]}(M + \Delta M)$);
+   - VPD-аридизация от жары и прямой вклад $\Delta M$: $m_{\text{vpd}} = \exp(-\kappa_{\text{vpd}} \max(0, \Delta T)(1 - M_{\text{eff}}))$ ($\kappa_{\text{vpd}} = 0.05$), $m_{\text{moist}} = \exp(\kappa_m \Delta M)$ ($\kappa_m = 1.0$);
+   - $m_{\text{climate}} = \text{clip}_{[0.05, 1.50]}(m_{\text{lim}} \cdot m_{\text{vpd}} \cdot m_{\text{moist}})$, $m_{r,\text{climate}} = m_{\text{climate}}^{\alpha_r}$ ($\alpha_r = 1.0$), $m_{K,\text{climate}} = m_{\text{climate}}^{\alpha_K}$ ($\alpha_K = 0.6$).
+   - При $\Delta T = 0, \Delta M = 0$ строго $m_{r,\text{climate}} = m_{K,\text{climate}} = 1.0$. Доступны также режимы абляции `tpc` и `uniform_asymmetric`.
 3. **Списание излишка при сжатии потолка (`cap_clip_loss`):**
    если $F_t > K_{\text{eff}}$, то лишняя пища $F_t - K_{\text{eff}}$ уходит в статью `cap_clip_loss`, а $F_t \leftarrow K_{\text{eff}}$.
 4. **Логистическая регенерация:**
@@ -179,6 +191,7 @@ $$m(g) = m_0 + c_v \cdot R_{\text{cont}}^{1.5} + c_s \cdot E_{\max}$$
 ### 6.3. События (`events.py`)
 - **`drought`:** круг/прямоугольник/вся карта; на тиках `[start_tick, start_tick + duration)` умножает `r` на `m_r` и `K` на `m_K`; избыток еды над новым `K_eff` уходит в `cap_clip_loss`.
 - **`blight`:** одноразово на тике `start_tick` уничтожает долю `destroy_fraction` текущей еды в области (уходит в `shock_loss`).
+- **`climate_shift` *(новое в `v0.1b`)*:** пространственно-временной сдвиг температуры `delta_t` (°C) и/или влажности `delta_m` с плавным выходом (`ramp_ticks`), плато (`duration` или `permanent: true`) и плавным возвратом (`recovery_ticks`); работает через `@njit`-ядро `D-lite` (`tpc_moisture`), полностью сохраняя замкнутость `FoodLedger`/`EnergyLedger` (`cap_clip_loss`). Средний активный сдвиг пишется в `metrics.csv` как `mean_delta_t`.
 
 ### 6.4. Замкнутые тождества учёта (проверяются с `rtol=1e-10, atol=1e-8`)
 1. **Карта (`FoodLedger`):**
