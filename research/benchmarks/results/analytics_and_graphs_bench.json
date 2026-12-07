@@ -1,0 +1,38 @@
+{
+  "analytics_750k_e1_rows": {
+    "rows": 750000,
+    "csv_size_mb": 69.2,
+    "npz_compressed_size_mb": 6.65,
+    "parquet_zstd_size_mb": 22.43,
+    "compression_ratio_csv_vs_parquet": 3.09,
+    "polars_write_csv_ms": 28.56,
+    "polars_write_parquet_ms": 11.28,
+    "python_csv_dictreader_query_ms": 970.6,
+    "polars_lazy_csv_query_ms": 14.58,
+    "numpy_npz_query_ms": 33.65,
+    "polars_lazy_parquet_query_ms": 2.77,
+    "duckdb_sql_parquet_query_ms": 4.37,
+    "speedup_parquet_vs_csv_within_polars": 5.3,
+    "speedup_polars_pq_vs_numpy_npz": 12.2,
+    "speedup_polars_pq_vs_python_csv": 350.6,
+    "speedup_duckdb_pq_vs_python_csv": 222.1
+  },
+  "graphs_watts_strogatz_deg12": {
+    "n_1000": {
+      "nodes": 1000,
+      "edges": 6000,
+      "nx_build_ms": 5.22,
+      "nx_neighbor_agg_ms": 1.493,
+      "scipy_csr_spmv_ms": 0.0118,
+      "speedup_csr_vs_nx": 126.0
+    },
+    "n_10000": {
+      "nodes": 10000,
+      "edges": 60000,
+      "nx_build_ms": 35.07,
+      "nx_neighbor_agg_ms": 14.98,
+      "scipy_csr_spmv_ms": 0.0747,
+      "speedup_csr_vs_nx": 200.6
+    }
+  }
+}

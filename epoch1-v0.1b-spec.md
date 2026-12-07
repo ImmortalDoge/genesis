@@ -1,0 +1,264 @@
+# Genesis Эпоха 1 — Спецификация и план реализации `v0.1b`
+
+> **Статус:** черновик на согласование (код не пишется до одобрения плана и формул).  
+> **Базовая версия:** `genesis-epoch1-v0.1a.2` (`schema_version = 1.2`, коммит `27287a6`).  
+> **Целевая версия:** `genesis-epoch1-v0.1b` (`schema_version = 1.3`, `__version__ = "0.1.0b0"`, дата проектирования: `07.12.2026`).  
+> **Связанные документы:** [epoch1-spec.md](epoch1-spec.md), [SIMULATION_REFERENCE.md](SIMULATION_REFERENCE.md), [reports/README.md](reports/README.md).
+
+---
+
+## 0. Область изменений и жёсткие ограничения
+
+**Входит в `v0.1b`:**
+1. Многослойный процедурный и гибридный генератор мира (`worldgen/procedural.py` + `worldgen/generator.py`) с сохранением всех 3 пресетов `v0.1a` и визуализацией PNG (`worldgen/preview.py`).
+2. Двухуровневая конфигурация запуска (`basic` + `advanced`) со строгим YAML-валидатором.
+3. Климатический сдвиг (`ΔT`) и событие `climate_shift` в `EventEngine` с честным списанием излишка еды в `cap_clip_loss` и 100% замкнутостью `FoodLedger` и `EnergyLedger`.
+
+**Строго НЕ затрагивается в `v0.1b`:**
+- Биология, генетика, старение Гомперца, размножение и Utility AI (`core/genetics.py`, `core/decision.py`, формулы агентов в `core/engine.py`) — остаются идентичными `v0.1a.2`. Все правки физики ядра (`c_s · energy`, `k_patch`, `repro_strategy`, половое размножение и т.д.) отложены единым пакетом в `v0.2` (см. раздел 10 [epoch1-spec.md](epoch1-spec.md)).
+- Инженерные стандарты неизменны: `@njit(fastmath=False, parallel=False)`, строгий детерминизм по `map_seed` и `sim_seed`, сжатые снапшоты `.npz + .json` без `pickle`, лимиты для серий прогонов `≤ 80% CPU` и `≤ 8 ГБ RAM`.
+
+---
+
+## 1. Многослойный генератор мира (`worldgen/procedural.py` + `worldgen/generator.py`)
+
+Единая точка входа `generate_map(map_cfg, r_multiplier)` заменяет прямые вызовы `generate_preset_map` в `core/state.py` и `storage.py` и поддерживает **3 режима** (`map.mode`):
+
+| Режим (`map.mode`) | Поведение | Зависимость от `map_seed` |
+|---|---|---|
+| **`preset`** *(по умолчанию)* | Существующие 3 пресета (`uniform_control`, `two_oases`, `north_south_gradient`) без изменений геометрии, биомов и зон спавна. Дополнительно заполняются референтные физические поля (`elevation`, `temperature_base`, `moisture`, `river_mask`), чтобы на пресетах работал `climate_shift`. | Нет (фиксированная геометрия) |
+| **`procedural`** | Полная многослойная генерация (`elevation` → `temperature_base` → орография + реки + `moisture` → классификация 6 биомов) на основе `np.random.SeedSequence(map_seed)`. | Да (100% детерминизм, независимо от `sim_seed`) |
+| **`hybrid`** | Макро-шаблон высоты и влажности из выбранного `preset` смешивается с процедурными слоями по параметру `preset_blend` $\beta \in [0, 1]$ (`0` = чисто процедурный, `1` = макро-шаблон пресета), после чего выполняются температура, орография, реки и классификация биомов. | Да |
+
+Формула смешивания для `hybrid`:
+$$E_{\text{hyb}} = \text{clip}_{[0,1]}\!\big(\beta \cdot E_{\text{preset}} + (1 - \beta) \cdot E_{\text{proc}}\big), \qquad M_{\text{hyb}} = \text{clip}_{[0,1]}\!\big(\beta \cdot M_{\text{preset}} + (1 - \beta) \cdot M_{\text{proc}}\big)$$
+
+### 1.1. Четыре физических слоя (`procedural.py`)
+
+#### Слой 1 — Рельеф `elevation` $E(y, x) \in [0, 1]$
+- Многооктавный когерентный 2D-шум (градиентный шум Перлина / fBm[^fbm] на чистом NumPy, без сторонних C-библиотек, с таблицей перестановок от `map_seed`):
+  $$f_{\text{fBm}}(x, y) = \frac{\sum_{k=0}^{O-1} p^k \cdot N\!\left(\frac{x \cdot \ell^k}{\lambda_0},\; \frac{y \cdot \ell^k}{\lambda_0}\right)}{\sum_{k=0}^{O-1} p^k}$$
+- Лёгкое искажение координат (domain warping[^warp]) с амплитудой `warp_strength` для естественной геометрии хребтов и долин.
+- Нормировка в $[0, 1]$ и степенное перераспределение высот: $E \leftarrow E^{\gamma_e}$ (`elevation_exponent = 1.15`, чтобы равнины занимали достаточную площадь, а пики оставались выразительными).
+
+#### Слой 2 — Базовая температура `temperature_base` $T_{\text{base}}(y, x)$ (в °C)
+$$T_{\text{base}}(y, x) = T_{\text{north}} + (T_{\text{south}} - T_{\text{north}}) \cdot \frac{y}{H - 1} - \Gamma_{\text{lapse}} \cdot \max\!\big(0,\; E(y, x) - e_{\text{ref}}\big) + \sigma_T \cdot N_T(x, y)$$
+*Пояснение:* температура плавно меняется с севера на юг (широтный градиент), падает при подъёме в горы (высотный градиент) и имеет небольшую локальную неоднородность $\sigma_T$.
+
+Референтная температура для режима `preset`:
+- `uniform_control`: равномерно $18.0^\circ\text{C}$ (оптимум).
+- `two_oases`: мягкий широтный градиент от $14^\circ\text{C}$ на севере до $22^\circ\text{C}$ на юге (с небольшим охлаждением угловых `highlands` на $-4^\circ\text{C}$).
+- `north_south_gradient`: широтный градиент от $16^\circ\text{C}$ (`y = 0`, северный оазис) до $30^\circ\text{C}$ (`y = H - 1`, засушливый юг).
+
+#### Слой 3 — Орографическая дождевая тень, трассировка рек и влажность `moisture` $M(y, x) \in [0, 1]$
+1. **Орографическая дождевая тень:**
+   - Вдоль преобладающего ветра `wind_dir` $\in \{\text{west}, \text{east}, \text{north}, \text{south}\}$ переносится воздушная масса с текущим запасом влаги $W_{\text{air}}$ (старт от `base_moisture`):
+     - при подъёме по склону ($\Delta E = E_{\text{curr}} - E_{\text{prev}} > 0$) воздух отдаёт усиленные осадки (`orographic_gain * ΔE`) на наветренном склоне и теряет запас влаги $W_{\text{air}}$;
+     - за хребтом запас влаги истощён — образуется **подветренная дождевая тень** (сухие степи и `arid`);
+     - на равнинах и низинах $W_{\text{air}}$ постепенно восстанавливается (`moisture_recovery`) к фону.
+   - К орографической влажности добавляется мягкий fBm-шум (`moisture_noise_weight`), а жара усиливает испарение (`evap_coeff * max(0, T_base - 20)`).
+2. **Трассировка рек (`river_mask`, `flow_accum`):**
+   - Алгоритм **Priority-Flood**[^pflood] (сложность $O(WH \log(WH))$, $< 2$ мс для `64×64`) устраняет мелкие ложные ямки рельефа.
+   - По подготовленному рельефу строится сток D8 (каждая клетка сбрасывает локальные осадки + пришедший сток в самого низкого из 8 соседей) и считается накопление стока `flow_accum`.
+   - Проходимые клетки с `flow_accum >= flow_threshold` (либо верхний квантиль `river_quantile`) образуют русла рек (`river_mask = True`).
+3. **Речной приток влажности:** по евклидову расстоянию до русел $d_{\text{river}}$ (`scipy.ndimage.distance_transform_edt`):
+   $$M_{\text{final}}(y, x) = \text{clip}_{[0,1]}\!\left(M_{\text{oro}}(y, x) + \alpha_{\text{river}} \cdot \exp\!\left(-\frac{d_{\text{river}}(y, x)^2}{2 \sigma_{\text{river}}^2}\right)\right)$$
+
+#### Слой 4 — Детерминированная классификация 6 биомов
+Правила применяются строго сверху вниз (все пороги настраиваются в `advanced`):
+1. Если $E \ge e_{\text{barrier}}$ или ($e_{\text{sea}} > 0$ и $E < e_{\text{sea}}$) → **`0: barrier`** (непроходимые хребты / глубокая вода).
+2. Иначе если `river_mask[y, x]` или ($d_{\text{river}} \le r_{\text{oasis}}$ и $E < e_{\text{highlands}}$ и $T_{\text{base}} \ge T_{\text{oasis\_min}}$) → **`5: river_oasis`**.
+3. Иначе если $E \ge e_{\text{highlands}}$ или $T_{\text{base}} < T_{\text{cold\_highlands}}$ → **`2: highlands`**.
+4. Иначе если $M_{\text{final}} < m_{\text{arid}}$ → **`1: arid`**.
+5. Иначе если $M_{\text{final}} \ge m_{\text{forest}}$ и $T_{\text{base}} \in [T_{\text{forest\_min}}, T_{\text{forest\_max}}]$ → **`4: forest_fertile`**.
+6. Иначе → **`3: plains`**.
+
+### 1.2. Сводная таблица дефолтных параметров `ProceduralMapConfig`
+
+| Параметр | Значение по умолчанию | Диапазон | Смысл |
+|---|---:|---|---|
+| `octaves` | `4` | `1..8` | Число октав fBm-шума рельефа |
+| `base_scale` | `24.0` | `> 1.0` | Базовый пространственный масштаб рельефа (клетки) |
+| `persistence` | `0.50` | `(0, 1)` | Затухание амплитуды на каждой следующей октаве |
+| `lacunarity` | `2.0` | `> 1.0` | Рост частоты на каждой следующей октаве |
+| `warp_strength` | `0.25` | `≥ 0` | Сила искажения координат (domain warping) |
+| `elevation_exponent` | `1.15` | `> 0` | Степень перераспределения высот (равнинность vs пики) |
+| `t_north` / `t_south` | `6.0` / `26.0` | °C | Базовая температура у северного и южного краёв (`temperate`) |
+| `lapse_rate` | `18.0` | `≥ 0` (°C) | Спад температуры от `e_ref` до `E = 1.0` |
+| `e_ref` | `0.35` | `[0, 1]` | Опорная высота равнины для расчёта спада температуры |
+| `temp_noise_std` | `1.5` | `≥ 0` (°C) | Локальная вариация температуры |
+| `wind_dir` | `"west"` | `west/east/north/south` | Направление преобладающего переноса влаги |
+| `base_moisture` | `0.65` | `[0, 1]` | Стартовая влажность воздушной массы (`temperate`) |
+| `orographic_gain` | `2.2` | `≥ 0` | Сила выпадения осадков на наветренных склонах и дождевой тени |
+| `moisture_recovery` | `0.06` | `[0, 1]` | Скорость восстановления влаги воздуха над равнинами |
+| `evap_coeff` | `0.015` | `≥ 0` | Усиление испарения при $T_{\text{base}} > 20^\circ\text{C}$ |
+| `river_quantile` | `0.955` | `(0.8, 0.999)` | Квантиль `flow_accum` для выделения русел рек (~4.5% клеток) |
+| `river_moisture_gain` ($\alpha_{\text{river}}$) | `0.45` | `≥ 0` | Приток влажности от речного русла |
+| `river_moisture_sigma` ($\sigma_{\text{river}}$) | `3.0` | `> 0` (кл.) | Ширина речного буфера влажности |
+| `e_sea` | `0.0` *(на согласование)* | `[0, e_highlands)` | Уровень непроходимой глубокой воды (`0.0` = выключено) |
+| `e_highlands` | `0.68` | `(e_sea, e_barrier)` | Нижняя граница нагорий |
+| `e_barrier` | `0.86` | `(e_highlands, 1.0]` | Нижняя граница непроходимых горных хребтов |
+| `m_arid` / `m_forest` | `0.33` / `0.62` | `0 < m_arid < m_forest < 1` | Пороги влажности для `arid` и `forest_fertile` |
+| `t_cold_highlands` | `4.0` | °C | Порог холодных предгорий |
+| `t_forest_min` / `t_forest_max` | `7.0` / `27.0` | °C | Температурное окно лесов |
+| `min_passable_frac` | `0.55` | `(0, 1]` | Минимальная доля крупнейшей 8-связной проходимой компоненты |
+
+### 1.3. Проходимость, вместимость, достижимость спавна и визуализация
+- `k_base`, `r_base`, `max_density`, `move_cost_mult`, `passable` по умолчанию берутся из таблицы [worldgen/biomes.py](src/genesis/worldgen/biomes.py) (`v0.1a.2`); в `advanced` допускаются `biome_overrides` с проверкой инвариантов.
+- **Проверка 8-связности[^conn8] и спавна:**
+  - Находятся все 8-связные компоненты проходимых клеток (`passable == True`); выбирается крупнейшая `main_component`.
+  - Проверяется, что доля `main_component` $\ge \text{min\_passable\_frac}$ и суммарная вместимость $\sum_{(y,x) \in \text{main}} \text{max\_density}[y,x] \ge 2 \cdot N_0$; при нарушении выбрасывается явная ошибка `MapGenerationError`.
+  - Все стартовые очаги `spawn_groups` формируются **строго внутри `main_component`** (приоритет: `river_oasis` → `forest_fertile` → `plains`), что гарантирует проходимость и взаимную достижимость точек спавна.
+- **Визуализация (`src/genesis/worldgen/preview.py` + CLI `genesis map-preview`):**
+  - Генерирует 4-панельный PNG через `matplotlib`:
+    1. **Биомы** (контрастная палитра 6 биомов + % площади каждого биома в легенде + маркеры зон спавна).
+    2. **Рельеф (`elevation`)** с изолиниями и подсветкой `barrier`.
+    3. **Базовая температура (`temperature_base`, °C)** с цветовой шкалой.
+    4. **Влажность (`moisture`) + русла рек (`river_mask`) + стрелка направления ветра**.
+
+---
+
+## 2. Двухуровневая конфигурация запуска (`basic` + `advanced`)
+
+### 2.1. Простой режим (`tier: basic`)
+Минимальный понятный YAML (разворачивается функцией `compile_basic_config()` в полный валидированный `SimConfig`):
+
+```yaml
+tier: basic
+map_seed: 42
+sim_seed: 0
+horizon: 1000
+mode: procedural            # preset | procedural | hybrid
+preset: two_oases           # используется для preset и hybrid
+preset_blend: 0.5           # только для hybrid (0.0..1.0)
+map_size: 64                # целое N (квадрат N×N) или [W, H]
+climate_profile: temperate  # temperate | arid | cold | lush
+initial_population: 200
+quick_shock: none           # none | drought_global | drought_local | blight | warming | cooling
+```
+
+**Профили климата (`climate_profile`):**
+
+| Профиль | `t_north` / `t_south` (°C) | `base_moisture` | Характер получаемого мира |
+|---|---:|---:|---|
+| `temperate` | `6.0` / `26.0` | `0.65` | Сбалансированное присутствие всех 6 биомов |
+| `arid` | `14.0` / `34.0` | `0.40` | Обширные пустыни и узкие речные оазисы |
+| `cold` | `-2.0` / `16.0` | `0.58` | Преобладание холодных нагорий и равнин |
+| `lush` | `10.0` / `24.0` | `0.82` | Влажный плодородный мир с крупными лесами и реками |
+
+**Быстрые шоки (`quick_shock`):**
+- `none` — без событий.
+- `drought_global` — глобальная засуха на тиках `401..550` (`m_r = 0.35`, `m_K = 0.60`).
+- `drought_local` — локальная засуха кругом радиуса `12` в центре карты (или вокруг левого оазиса на `two_oases`) на тиках `401..550` (`m_r = 0.30`, `m_K = 0.60`).
+- `blight` — одноразовая вспышка гнили (`destroy_fraction = 0.5`) на тике `401`.
+- `warming` — глобальное потепление (`climate_shift`, `delta_t = +6.0°C`, `ramp_ticks = 30`, тики `401..650`).
+- `cooling` — глобальное похолодание (`climate_shift`, `delta_t = -6.0°C`, `ramp_ticks = 30`, тики `401..650`).
+
+### 2.2. Расширенный режим (`tier: advanced` и обратная совместимость)
+- Полный доступ ко всем секциям: `map.procedural`, `map.biome_overrides`, `climate` (кривая отклика `ΔT`), `season`, `events` (список `drought`, `blight`, `climate_shift`), а также прежние секции.
+- **Строгий валидатор:**
+  - Отклоняет **неизвестные ключи** в любом уровне YAML (защита от тихих опечаток).
+  - Проверяет типы, диапазоны, строгий порядок порогов (`0 ≤ e_sea < e_highlands < e_barrier ≤ 1`, `0 < m_arid < m_forest < 1`, `t_forest_min < t_forest_max`) и все инварианты `v0.1a.2`.
+- Все старые YAML из `configs/presets/*.yaml` загружаются без изменений (отсутствие поля `tier` трактуется как `advanced` с дефолтным `map.mode = "preset"`).
+- Новые примеры в `configs/`:
+  - `configs/basic_procedural.yaml`
+  - `configs/basic_hybrid.yaml`
+  - `configs/advanced_worldgen.yaml`
+  - `configs/advanced_climate_shift.yaml`
+
+---
+
+## 3. Климатический сдвиг (`ΔT` и событие `climate_shift` в `EventEngine`)
+
+### 3.1. Рекомендуемая формула (Вариант A — пространственная асимметричная TPC[^tpc])
+
+В каждой клетке $(y, x)$ на тике $t$ текущая температура:
+$$T(y, x, t) = T_{\text{base}}(y, x) + \Delta T(y, x, t)$$
+где $\Delta T(y, x, t)$ — сумма вкладов всех активных в этой клетке событий `climate_shift` (температурные аномалии аддитивны).
+
+Базовая асимметричная тепловая функция пригодности $\Phi(T) \in (0, 1]$ вокруг оптимума $T_{\text{opt}}$ (`18.0°C`):
+$$\Phi(T) = \begin{cases} \exp\!\left(-\dfrac{(T - T_{\text{opt}})^2}{2\,\sigma_{\text{cold}}^2}\right), & T \le T_{\text{opt}} \quad (\text{холодная ветвь}) \\[10pt] \exp\!\left(-\dfrac{(T - T_{\text{opt}})^2}{2\,\sigma_{\text{warm}}^2}\right), & T > T_{\text{opt}} \quad (\text{жаркая ветвь}) \end{cases}$$
+с асимметрией **$\sigma_{\text{warm}} = 9.0^\circ\text{C} < \sigma_{\text{cold}} = 14.0^\circ\text{C}$** (перегрев угнетает растительность быстрее охлаждения).
+
+Относительный климатический множитель (сохраняет точное тождество $m_{\text{TPC}} = 1.0$ при $\Delta T = 0$, не искажая `v0.1a.2`):
+$$m_{\text{TPC}}(y, x, t) = \text{clip}_{[m_{\min},\, m_{\max}]}\!\left(\frac{\Phi\!\big(T_{\text{base}}(y, x) + \Delta T(y, x, t)\big)}{\max\big(\Phi_{\text{floor}},\; \Phi(T_{\text{base}}(y, x))\big)}\right)$$
+Дефолты: $\Phi_{\text{floor}} = 0.05$, $m_{\min} = 0.05$, $m_{\max} = 1.50$.
+
+Раздельное влияние на скорость роста $r$ и потолок биомассы $K$ (рост реагирует на климат сильнее, чем ёмкость):
+$$m_{r,\text{climate}} = \big(m_{\text{TPC}}\big)^{\alpha_r}, \qquad m_{K,\text{climate}} = \big(m_{\text{TPC}}\big)^{\alpha_K}$$
+Дефолты: $\alpha_r = 1.0$, $\alpha_K = 0.6$.
+
+Итоговые эффективные параметры клетки на шаге среды (`step_environment_kernel`):
+$$K_{\text{eff}} = \max\!\big(0,\; K_{\text{base}} \cdot m_{K,\text{event}} \cdot m_{K,\text{climate}}\big), \qquad r_{\text{eff}} = \max\!\big(0,\; r_{\text{base}} \cdot S(t) \cdot m_{r,\text{event}} \cdot m_{r,\text{climate}}\big)$$
+*(В коде `r_base` уже включает глобальный `r_multiplier`.)*
+
+**Контрольные значения при сдвиге `±6°C`:**
+
+| Зона карты | $T_{\text{base}}$ | Потепление `+6°C` → $m_r$ / $m_K$ | Похолодание `−6°C` → $m_r$ / $m_K$ | Экологический эффект |
+|---|---:|---:|---:|---|
+| Холодный север / предгорья | `6°C` | **`1.32` / `1.18`** | `0.63` / `0.76` | Север оттаивает при потеплении и промерзает при похолодании |
+| Умеренный пояс (оптимум) | `18°C` | `0.80` / `0.87` | `0.91` / `0.95` | Асимметрия: перегрев `+6°C` бьёт сильнее похолодания `−6°C` |
+| Жаркий юг | `26°C` | **`0.44` / `0.61`** | `1.45` / `1.25` | Жаркий юг деградирует при потеплении; климатический оптимум сдвигается к северу |
+
+### 3.2. Альтернативный упрощённый режим (Вариант B — опция `mode: "uniform_asymmetric"`)
+Для тестов без пространственной зависимости от $T_{\text{base}}$ в `EventSpec.params` можно предусмотреть дополнительный режим `mode: "uniform_asymmetric"`:
+$$m_{\text{uni}} = \begin{cases} \exp(-k_{\text{warm}} \cdot \Delta T), & \Delta T > 0 \\ \exp(-k_{\text{cold}} \cdot |\Delta T|), & \Delta T \le 0 \end{cases}$$
+с дефолтами $k_{\text{warm}} = 0.12$, $k_{\text{cold}} = 0.07$ и тем же разделением $(\alpha_r, \alpha_K)$. По умолчанию используется **Вариант A (`mode: "tpc"`)**.
+
+### 3.3. Временной профиль `climate_shift` и замкнутость балансов
+Параметры события `type: "climate_shift"` в `EventSpec`:
+- `region`: `all` | `circle` | `rect`.
+- `start_tick`, `duration` (или `params.permanent: true` для бессрочного сдвига до конца прогона).
+- `params.delta_t`: величина сдвига в °C (может быть положительной или отрицательной).
+- `params.ramp_ticks` (дефолт `0`): линейный выход от `0` до `delta_t` за `ramp_ticks` тиков.
+- `params.recovery_ticks` (дефолт `0`): плавный линейный возврат к `0` после окончания `duration` (при `permanent: false`).
+
+**Гарантия 100% замкнутости `FoodLedger` и `EnergyLedger`:**
+- Климатические множители вычисляются детерминированным `@njit(fastmath=False, parallel=False)` ядром и передаются в `step_environment_kernel` вместе с `m_r_map, m_k_map`.
+- Любое уменьшение $K_{\text{eff}}$ ниже текущей пищи $F_t$ списывает разницу $F_t - K_{\text{eff}}$ непосредственно в `cap_clip_loss` внутри `step_environment_kernel`, гарантируя тождества `FoodLedger` и `EnergyLedger` с допуском `rtol=1e-10, atol=1e-8` на каждом тике.
+
+---
+
+## 4. Схема снапшотов, файлы, тесты и документация
+
+- **Версионирование (`src/genesis/__init__.py`):**
+  - `__version__ = "0.1.0b0"`
+  - `MODEL_ID = "genesis-epoch1-v0.1b"`
+  - `SCHEMA_VERSION = "1.3"` (повышается с `"1.2"`, старые снапшоты отклоняются `IncompatibleSnapshotError`).
+- **`WorldState` и сжатые снапшоты (`.npz + .json`, без `pickle`):**
+  - Новые массивы в `MapData`, `WorldState` и `snapshot.npz`: `elevation` (`float64[H, W]`), `temperature_base` (`float64[H, W]`), `moisture` (`float64[H, W]`), `river_mask` (`bool[H, W]`), а также `k_base`, `r_base`, `max_density`, `move_cost_mult`, `passable`.
+  - Все новые статические поля карты включаются в `compute_state_hash()`.
+  - В `TickStats` и `metrics.csv` добавляется колонка `mean_delta_t` (средний активный $\Delta T$ по проходимым клеткам на тике).
+  - В `manifest.json` обновляется раздел `limitations`.
+- **Новые и обновляемые файлы:**
+  - `src/genesis/worldgen/procedural.py` — fBm, domain warping, температура, орография, Priority-Flood + D8 реки, классификация биомов.
+  - `src/genesis/worldgen/generator.py` — единый диспетчер `preset / procedural / hybrid` + проверка 8-связности и достижимости спавна + `biome_overrides`.
+  - `src/genesis/worldgen/preview.py` — 4-панельный PNG-превью (+ CLI-подкоманда `genesis map-preview`).
+  - `src/genesis/config.py` — `ProceduralMapConfig`, `ClimateConfig`, `BasicConfig`, `compile_basic_config`, строгая валидация YAML.
+  - `src/genesis/events.py` + `src/genesis/core/environment.py` — `climate_shift`, расчёт `delta_t_map` и `@njit`-ядро TPC-множителей.
+  - `src/genesis/core/state.py`, `src/genesis/core/engine.py`, `src/genesis/storage.py`, `src/genesis/cli.py`.
+  - `configs/basic_procedural.yaml`, `configs/basic_hybrid.yaml`, `configs/advanced_worldgen.yaml`, `configs/advanced_climate_shift.yaml`.
+  - `SIMULATION_REFERENCE.md` — обновление под `v0.1b`.
+- **План тестирования (`pytest`):**
+  - Сохранение прохождения всех 24 существующих тестов без регрессий.
+  - `tests/test_worldgen_procedural.py` — детерминизм по `map_seed`, независимость от `sim_seed`, орографическая дождевая тень на синтетическом хребте, реки, гибридный `preset_blend`, 8-связность спавна, `MapGenerationError` при вырожденных порогах, генерация PNG-превью.
+  - `tests/test_config_tiers.py` — загрузка `basic` и `advanced` YAML, строгий отлов опечаток/неизвестных ключей, проверка всех `climate_profile` и `quick_shock`, обратная совместимость `configs/presets/*.yaml`.
+  - `tests/test_climate_shift.py` — тождество $m_{\text{TPC}} = 1.0$ при $\Delta T = 0$, асимметрия жара/холод, широтное расхождение потепления, `ramp_ticks` и `permanent`, **100% замкнутость `FoodLedger` и `EnergyLedger` с ненулевым `cap_clip_loss`**, эквивалентность снапшота посреди активного `climate_shift`.
+
+---
+
+## 5. Пункты на согласование перед реализацией
+
+1. **Формула `climate_shift`:** утверждаем **Вариант A** (пространственная асимметричная TPC от $T_{\text{base}} + \Delta T$ с дефолтами $T_{\text{opt}} = 18^\circ\text{C}$, $\sigma_{\text{cold}} = 14^\circ\text{C}$, $\sigma_{\text{warm}} = 9^\circ\text{C}$, $\alpha_r = 1.0$, $\alpha_K = 0.6$, плюс опция `uniform_asymmetric`)?
+2. **Водоёмы (`e_sea`) в процедурном режиме:** по умолчанию оставить `e_sea = 0.0` (тогда `barrier` — только горные хребты, а вода — проходимые `river_oasis`), или включить `e_sea ≈ 0.08` (глубокие непроходимые озёра/море тоже кодируются как `barrier`)?
+3. **Проверочный эксперимент после реализации:** после прохождения `pytest` и визуальной проверки карт через `map-preview` — запускать ли проверочную серию (например, парный A/B `climate_shift` на процедурных картах с отчётом `reports/07_12_26-...md`), или на этом этапе ограничиться реализацией `v0.1b`, тестами, превью-картами и обновлением `SIMULATION_REFERENCE.md`?
+
+---
+
+## Сноски
+
+[^fbm]: **fBm (Fractional Brownian Motion, фрактальное броуновское движение)** — сложение нескольких слоёв плавного шума («октав») разного масштаба: крупные волны формируют континенты и хребты, а мелкие добавляют естественную детализацию склонов.
+[^warp]: **Domain warping (искажение координат)** — сдвиг координат $(x, y)$ дополнительным плавным полем шума перед расчётом высоты; превращает однообразные «пятна» в изогнутые горные цепи и долины.
+[^pflood]: **Priority-Flood** — быстрый детерминированный алгоритм гидрологической подготовки рельефа: минимально «поднимает» мелкие локальные ямки, чтобы вода стекала по единой связной речной сети, а не застревала в случайных впадинах.
+[^conn8]: **8-связность (окрестность Мура)** — две клетки считаются соединёнными, если они граничат по стороне или по диагонали (ровно так, как перемещаются агенты в Genesis). Нахождение всех зон спавна в одной 8-связной компоненте гарантирует наличие проходимого пути между ними.
+[^tpc]: **TPC (Thermal Performance Curve, температурная кривая продуктивности)** — стандартная в экологии колоколообразная (обычно асимметричная) зависимость продуктивности растительности от температуры: плавный рост при приближении к оптимуму и более резкий спад при перегреве выше оптимума.

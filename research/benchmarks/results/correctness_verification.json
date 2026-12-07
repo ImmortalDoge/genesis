@@ -1,0 +1,155 @@
+{
+  "prototypes": {
+    "A0": {
+      "variant": "A0",
+      "name": "Genesis v0.1a.2 Baseline (SoA + Numba)",
+      "same_seed_deterministic": true,
+      "diff_seed_diverges": true,
+      "closed_ledgers_every_tick": true,
+      "ledger_error": "",
+      "domain_invariants_every_tick": true,
+      "checkpoint_equivalence": true,
+      "checkpoint_bytes_150_agents": 76352,
+      "conflict_resolution_valid": true,
+      "analytics_independent": true,
+      "digest_tick_120": "657afd7b861058c9e1a0f559de676c4ffd65b9f4803e50814b3261c8c379ccd7",
+      "all_passed": true
+    },
+    "A1": {
+      "variant": "A1",
+      "name": "Genesis Evolved Core (Opt SoA + Numba)",
+      "same_seed_deterministic": true,
+      "diff_seed_diverges": true,
+      "closed_ledgers_every_tick": true,
+      "ledger_error": "",
+      "domain_invariants_every_tick": true,
+      "checkpoint_equivalence": true,
+      "checkpoint_bytes_150_agents": 63824,
+      "conflict_resolution_valid": true,
+      "analytics_independent": true,
+      "digest_tick_120": "77303a7c0daffa4b3b10dfbed21d88b6eaa34c6b4353ce263aa8ae339d9c9cbb",
+      "all_passed": true
+    },
+    "B": {
+      "variant": "B",
+      "name": "Mesa 3.5.4 Full Integration",
+      "same_seed_deterministic": true,
+      "diff_seed_diverges": true,
+      "closed_ledgers_every_tick": true,
+      "ledger_error": "",
+      "domain_invariants_every_tick": true,
+      "checkpoint_equivalence": true,
+      "checkpoint_bytes_150_agents": 932959,
+      "conflict_resolution_valid": true,
+      "analytics_independent": true,
+      "digest_tick_120": "1edf9e864ed7d4f514441015ef336d44615383e14e55d1baaf269a67e4937687",
+      "all_passed": true
+    },
+    "C": {
+      "variant": "C",
+      "name": "Hybrid Genesis + Mesa 3.5.4",
+      "same_seed_deterministic": true,
+      "diff_seed_diverges": true,
+      "closed_ledgers_every_tick": true,
+      "ledger_error": "",
+      "domain_invariants_every_tick": true,
+      "checkpoint_equivalence": true,
+      "checkpoint_bytes_150_agents": 63824,
+      "conflict_resolution_valid": true,
+      "analytics_independent": true,
+      "digest_tick_120": "77303a7c0daffa4b3b10dfbed21d88b6eaa34c6b4353ce263aa8ae339d9c9cbb",
+      "all_passed": true
+    },
+    "D": {
+      "variant": "D",
+      "name": "Polars + NumPy Vectorized (Data-Oriented)",
+      "same_seed_deterministic": true,
+      "diff_seed_diverges": true,
+      "closed_ledgers_every_tick": true,
+      "ledger_error": "",
+      "domain_invariants_every_tick": true,
+      "checkpoint_equivalence": true,
+      "checkpoint_bytes_150_agents": 32182,
+      "conflict_resolution_valid": true,
+      "analytics_independent": true,
+      "digest_tick_120": "57ffb49b0ca567e53a9feaa03a7ca25ecf8d65f560485ca035b9bee21983172a",
+      "all_passed": true
+    },
+    "E": {
+      "variant": "E",
+      "name": "Hybrid Python + Rust (PyO3 + Zero-Copy SoA)",
+      "same_seed_deterministic": true,
+      "diff_seed_diverges": true,
+      "closed_ledgers_every_tick": true,
+      "ledger_error": "",
+      "domain_invariants_every_tick": true,
+      "checkpoint_equivalence": true,
+      "checkpoint_bytes_150_agents": 63824,
+      "conflict_resolution_valid": true,
+      "analytics_independent": true,
+      "digest_tick_120": "77303a7c0daffa4b3b10dfbed21d88b6eaa34c6b4353ce263aa8ae339d9c9cbb",
+      "all_passed": true
+    }
+  },
+  "cross_implementation_bitwise_checks": {
+    "A1_equals_C_bitwise": true,
+    "A1_equals_E_rust_bitwise": true
+  },
+  "statistical_macro_equivalence_12seeds_300ticks": {
+    "A0": {
+      "median_pop_t300": 186.5,
+      "iqr_pop_t300": [
+        163.0,
+        199.0
+      ],
+      "extinction_rate": 0.0,
+      "median_vision": 0.3118,
+      "median_storage": 0.2397,
+      "median_mobility": 0.4649
+    },
+    "A1": {
+      "median_pop_t300": 184.5,
+      "iqr_pop_t300": [
+        170.5,
+        221.0
+      ],
+      "extinction_rate": 0.0,
+      "median_vision": 0.3572,
+      "median_storage": 0.226,
+      "median_mobility": 0.4921
+    },
+    "B": {
+      "median_pop_t300": 177.5,
+      "iqr_pop_t300": [
+        168.8,
+        183.2
+      ],
+      "extinction_rate": 0.0,
+      "median_vision": 0.3627,
+      "median_storage": 0.2362,
+      "median_mobility": 0.4784
+    },
+    "D": {
+      "median_pop_t300": 197.5,
+      "iqr_pop_t300": [
+        175.8,
+        216.0
+      ],
+      "extinction_rate": 0.0,
+      "median_vision": 0.3434,
+      "median_storage": 0.2171,
+      "median_mobility": 0.5026
+    },
+    "E": {
+      "median_pop_t300": 184.5,
+      "iqr_pop_t300": [
+        170.5,
+        221.0
+      ],
+      "extinction_rate": 0.0,
+      "median_vision": 0.3572,
+      "median_storage": 0.226,
+      "median_mobility": 0.4921
+    }
+  }
+}
