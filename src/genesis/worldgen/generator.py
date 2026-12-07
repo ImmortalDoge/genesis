@@ -243,9 +243,14 @@ def generate_map(
     preset_elev_blend = None
     preset_moist_blend = None
     if map_cfg.mode == "hybrid":
+        from scipy.ndimage import gaussian_filter
+
         base_preset = generate_preset_map(map_cfg, r_multiplier=r_multiplier)
-        preset_elev_blend = (base_preset.elevation, float(map_cfg.preset_blend))
-        preset_moist_blend = (base_preset.moisture, float(map_cfg.preset_blend))
+        sigma = max(1.5, min(w, h) * 2.5 / 64.0)
+        p_elev_smooth = gaussian_filter(base_preset.elevation, sigma=sigma)
+        p_moist_smooth = gaussian_filter(base_preset.moisture, sigma=sigma)
+        preset_elev_blend = (p_elev_smooth, float(map_cfg.preset_blend))
+        preset_moist_blend = (p_moist_smooth, float(map_cfg.preset_blend))
     elif map_cfg.mode != "procedural":
         raise ValueError(f"Unsupported map.mode: {map_cfg.mode!r}")
 

@@ -162,50 +162,59 @@ def generate_elevation_layer(
     meta: dict[str, Any] = {"world_archetype": cfg.world_archetype}
 
     if cfg.world_archetype == "isolated_island":
-        # Guarantee 100% mainland + isolated island separated by a water strait >= island_strait_width
+        # Guarantee 100% mainland + organic isolated island ("Australia / Madagascar" diagonal ocean strait)
         quad = int(rng.integers(0, 4))
-        qx = 0.23 if quad in (0, 2) else 0.77
-        qy = 0.23 if quad in (0, 1) else 0.77
-        icx = qx * (width - 1)
-        icy = qy * (height - 1)
+        u_x = (xx / max(1.0, width - 1.0)) if quad in (0, 2) else (1.0 - xx / max(1.0, width - 1.0))
+        u_y = (yy / max(1.0, height - 1.0)) if quad in (0, 1) else (1.0 - yy / max(1.0, height - 1.0))
+
+        # Smoothly warped organic distance from the chosen corner (no circular moat!)
+        warp_strait = generate_fbm_2d(
+            xx, yy, rng, octaves=3, base_scale=max(10.0, min(width, height) * 0.42)
+        )
+        # Mild elliptical corner coordinate + organic fBm coastline warp
+        corner_d = np.sqrt((u_x * 1.05) ** 2 + (u_y * 0.95) ** 2) + 0.095 * warp_strait
+
+        # Ensure strait width >= island_strait_width cells in normalized coordinates
         min_dim = float(min(width, height))
-        r_isl = max(4.5, 0.19 * min_dim)
-        strait_w = max(float(cfg.island_strait_width), 3.0)
+        strait_norm = max(float(cfg.island_strait_width) + 1.2, 4.2) / min_dim
+        isl_cut = 0.43  # island occupies ~14-17% of map in the chosen corner
+        strait_outer = isl_cut + strait_norm
 
-        coast_noise = generate_fbm_2d(xx, yy, rng, octaves=2, base_scale=max(6.0, min_dim * 0.25))
-        dist = np.sqrt((xx - icx) ** 2 + (yy - icy) ** 2) + coast_noise * min(2.2, 0.12 * r_isl)
+        island_mask = corner_d <= isl_cut
+        strait_mask = (corner_d > isl_cut) & (corner_d <= strait_outer)
+        mainland_mask = corner_d > strait_outer
 
-        island_mask = dist <= r_isl
-        strait_mask = (dist > r_isl) & (dist <= r_isl + strait_w + 0.75)
-        mainland_mask = ~(island_mask | strait_mask)
-
-        # Normalize mainland elevation to [0, 1] (preserving realistic inland lakes, plains, mountains)
         elev = np.zeros((height, width), dtype=np.float64)
+        e_sea_eff = max(cfg.e_sea, 0.08)
+
+        # Normalize mainland elevation cleanly (preserving bays, lakes, plains, mountains)
         if cfg.quantile_elevation:
             main_norm = _quantile_normalize(raw, mainland_mask)[mainland_mask]
-            # Keep mainland mostly land so total passable fraction comfortably exceeds min_passable_frac
             main_sea_adj = max(0.0, cfg.e_sea * 0.45)
             elev[mainland_mask] = main_sea_adj + (1.0 - main_sea_adj) * main_norm
         else:
-            main_norm = _minmax_normalize(raw[mainland_mask]) ** cfg.elevation_exponent
-            elev[mainland_mask] = main_norm
+            elev[mainland_mask] = _minmax_normalize(raw[mainland_mask]) ** cfg.elevation_exponent
 
-        # Carve guaranteed impassable water strait strictly below e_sea
-        e_sea_eff = max(cfg.e_sea, 0.08)
-        elev[strait_mask] = 0.15 * e_sea_eff
+        # Carve natural winding ocean strait strictly below e_sea (zero 8-connected crossing)
+        strait_center = 0.5 * (isl_cut + strait_outer)
+        strait_depth = np.clip(
+            1.0 - np.abs(corner_d[strait_mask] - strait_center) / max(0.5 * strait_norm, 1e-6),
+            0.0,
+            1.0,
+        )
+        elev[strait_mask] = e_sea_eff * (0.15 + 0.55 * (1.0 - strait_depth))
 
-        # Shape island interior: guaranteed habitable land with gentle dome + fBm detail
+        # Shape island interior: organic coastline rising toward interior hills/valleys
         if np.any(island_mask):
             isl_noise = _minmax_normalize(raw[island_mask])
-            radial = np.clip(1.0 - dist[island_mask] / max(r_isl, 1e-6), 0.0, 1.0)
-            isl_lo = e_sea_eff + 0.06
-            isl_hi = min(cfg.e_barrier - 0.04, max(cfg.e_highlands + 0.06, isl_lo + 0.35))
-            isl_field = 0.55 * isl_noise + 0.45 * radial
+            coast_dist = np.clip((isl_cut - corner_d[island_mask]) / max(isl_cut, 1e-6), 0.0, 1.0)
+            isl_lo = e_sea_eff + 0.05
+            isl_hi = min(cfg.e_barrier - 0.03, max(cfg.e_highlands + 0.08, isl_lo + 0.40))
+            isl_field = 0.65 * isl_noise + 0.35 * np.sqrt(coast_dist)
             elev[island_mask] = isl_lo + (isl_hi - isl_lo) * _minmax_normalize(isl_field)
 
         meta["island_quadrant"] = quad
-        meta["island_center"] = [round(icx, 1), round(icy, 1)]
-        meta["island_radius"] = round(r_isl, 2)
+        meta["strait_width_cells"] = round(strait_norm * min_dim, 2)
         return np.clip(elev, 0.0, 1.0), meta
 
     # Natural world archetype
