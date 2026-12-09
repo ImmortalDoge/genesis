@@ -108,3 +108,71 @@ def test_strict_threshold_ordering_guards() -> None:
 
     with pytest.raises(ValueError, match="t_forest_min < t_forest_max"):
         SimConfig.from_dict({"map": {"procedural": {"t_forest_min": 25.0, "t_forest_max": 10.0}}})
+
+    with pytest.raises(ValueError, match="e_sea must be > 0"):
+        SimConfig.from_dict(
+            {"map": {"mode": "procedural", "procedural": {"world_archetype": "isolated_island", "e_sea": 0.0}}}
+        )
+
+
+def test_strict_event_validation_params_regions_and_duplicate_ids() -> None:
+    # Typo in drought params (m_k instead of m_K)
+    with pytest.raises(ValueError, match="Unknown configuration key"):
+        SimConfig.from_dict(
+            {
+                "events": [
+                    {
+                        "id": "d1",
+                        "type": "drought",
+                        "start_tick": 10,
+                        "duration": 20,
+                        "region": {"kind": "all"},
+                        "params": {"m_r": 0.3, "m_k": 0.6},
+                    }
+                ]
+            }
+        )
+
+    # Typo in blight params
+    with pytest.raises(ValueError, match="Unknown configuration key"):
+        SimConfig.from_dict(
+            {
+                "events": [
+                    {
+                        "id": "b1",
+                        "type": "blight",
+                        "start_tick": 10,
+                        "duration": 1,
+                        "region": {"kind": "all"},
+                        "params": {"destroy_frac": 0.5},
+                    }
+                ]
+            }
+        )
+
+    # Duplicate event IDs
+    with pytest.raises(ValueError, match="Duplicate event id"):
+        SimConfig.from_dict(
+            {
+                "events": [
+                    {"id": "dup", "type": "drought", "start_tick": 10, "duration": 5, "region": {"kind": "all"}},
+                    {"id": "dup", "type": "drought", "start_tick": 20, "duration": 5, "region": {"kind": "all"}},
+                ]
+            }
+        )
+
+    # Invalid circle region missing radius
+    with pytest.raises(ValueError, match="missing required key"):
+        SimConfig.from_dict(
+            {
+                "events": [
+                    {
+                        "id": "bad_reg",
+                        "type": "drought",
+                        "start_tick": 10,
+                        "duration": 5,
+                        "region": {"kind": "circle", "cx": 10, "cy": 10},
+                    }
+                ]
+            }
+        )

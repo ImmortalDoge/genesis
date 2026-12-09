@@ -153,7 +153,8 @@ def load_snapshot(prefix: str | Path) -> WorldState:
         n_alive = int(meta["n_alive"])
 
         alive_by_id = np.empty(cap, dtype=np.int32)
-        if "alive_by_id" in data and n_alive > 0:
+        has_alive_by_id = "alive_by_id" in data
+        if has_alive_by_id and n_alive > 0:
             alive_by_id[:n_alive] = data["alive_by_id"].astype(np.int32)
 
         lineage_counts = data["lineage_counts"].astype(np.int32).copy()
@@ -215,6 +216,8 @@ def load_snapshot(prefix: str | Path) -> WorldState:
             _bookkeeping_n_alive=n_alive,
             _bookkeeping_next_agent_id=int(meta["next_agent_id"]),
         )
+        if not has_alive_by_id and n_alive > 0:
+            rebuild_bookkeeping(state)
 
     expected_hash = meta.get("state_hash_sha256")
     actual_hash = compute_state_hash(state)

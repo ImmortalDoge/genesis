@@ -32,7 +32,7 @@
 | Режим (`map.mode`) | Поведение | Зависимость от `map_seed` |
 |---|---|---|
 | **`preset`** *(по умолчанию)* | Существующие 3 пресета (`uniform_control`, `two_oases`, `north_south_gradient`) без изменений геометрии, биомов и зон спавна. Дополнительно заполняются референтные физические поля (`elevation`, `temperature_base`, `moisture`, `river_mask`), чтобы на пресетах работал `climate_shift`. | Нет (фиксированная геометрия) |
-| **`procedural`** | Полная многослойная генерация (`elevation` → `temperature_base` → орография + реки + `moisture` → классификация 6 биомов) на основе `np.random.SeedSequence(map_seed)`. | Да (100% детерминизм, независимо от `sim_seed`) |
+| **`procedural`** | Полная многослойная генерация (`elevation` → `temperature_base` → орография + реки + `moisture` → классификация 7 биомов) на основе `np.random.SeedSequence(map_seed)`. | Да (100% детерминизм, независимо от `sim_seed`) |
 | **`hybrid`** | Макро-шаблон высоты и влажности из выбранного `preset` смешивается с процедурными слоями по параметру `preset_blend` $\beta \in [0, 1]$ (`0` = чисто процедурный, `1` = макро-шаблон пресета), после чего выполняются температура, орография, реки и классификация биомов. | Да |
 
 Формула смешивания для `hybrid`:
@@ -122,7 +122,7 @@ $$T_{\text{base}}(y, x) = T_{\text{north}} + (T_{\text{south}} - T_{\text{north}
   - Все стартовые очаги `spawn_groups` формируются **строго внутри `main_component`** (приоритет: `river_oasis` → `forest_fertile` → `plains`), что гарантирует проходимость и взаимную достижимость точек спавна.
 - **Визуализация (`src/genesis/worldgen/preview.py` + CLI `genesis map-preview`):**
   - Генерирует 4-панельный PNG через `matplotlib`:
-    1. **Биомы** (контрастная палитра 6 биомов + % площади каждого биома в легенде + маркеры зон спавна).
+    1. **Биомы** (контрастная палитра 7 биомов + % площади каждого биома в легенде + маркеры зон спавна).
     2. **Рельеф (`elevation`)** с изолиниями и подсветкой `barrier`.
     3. **Базовая температура (`temperature_base`, °C)** с цветовой шкалой.
     4. **Влажность (`moisture`) + русла рек (`river_mask`) + стрелка направления ветра**.
@@ -144,8 +144,10 @@ preset: two_oases           # используется для preset и hybrid
 preset_blend: 0.5           # только для hybrid (0.0..1.0)
 map_size: 64                # целое N (квадрат N×N) или [W, H]
 climate_profile: temperate  # temperate | arid | cold | lush
+world_archetype: natural    # natural | isolated_island
+spawn_mode: multi_focus     # multi_focus | clustered | dispersed
 initial_population: 200
-quick_shock: none           # none | drought_global | drought_local | blight | warming | cooling
+quick_shock: none           # none | drought_global | drought_local | blight | warming | cooling | aridification
 ```
 
 **Профили климата (`climate_profile`):**

@@ -82,11 +82,14 @@ def compute_climate_multipliers_kernel(
                 m_moist = math.exp(kappa_m * dm) if dm != 0.0 else 1.0
                 m_clim = m_base * m_moist
             else:
-                t_b = temperature_base[y, x]
-                phi_b = _phi_tpc(t_b, t_opt, sigma_cold, sigma_warm)
-                phi_c = _phi_tpc(t_b + dt, t_opt, sigma_cold, sigma_warm)
-                denom = phi_b if phi_b > phi_floor else phi_floor
-                m_tpc = phi_c / denom
+                if dt == 0.0:
+                    m_tpc = 1.0
+                else:
+                    t_b = temperature_base[y, x]
+                    phi_b = _phi_tpc(t_b, t_opt, sigma_cold, sigma_warm)
+                    phi_c = _phi_tpc(t_b + dt, t_opt, sigma_cold, sigma_warm)
+                    denom = phi_b if phi_b > phi_floor else phi_floor
+                    m_tpc = phi_c / denom
 
                 if mode_code == CLIMATE_MODE_TPC:
                     m_clim = m_tpc

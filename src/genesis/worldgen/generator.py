@@ -94,7 +94,6 @@ def _pick_fertile_centers(
     comp_mask: np.ndarray,
     n_centers: int,
     rng: np.random.Generator,
-    min_sep: float,
 ) -> list[tuple[int, int]]:
     """Deterministically pick up to `n_centers` well-separated fertile cells in `comp_mask`."""
     # Priority tiers: river_oasis -> forest_fertile -> plains -> any passable
@@ -137,9 +136,7 @@ def _pick_fertile_centers(
             if d2 > best_min_d2:
                 best_min_d2 = float(d2)
                 best_pt = (cy, cx)
-        if best_pt is not None and (best_min_d2 >= min_sep**2 or len(chosen) == 1):
-            chosen.append(best_pt)
-        elif best_pt is not None:
+        if best_pt is not None:
             chosen.append(best_pt)
 
     return chosen
@@ -158,7 +155,6 @@ def _build_procedural_spawn_groups(
     rng = np.random.default_rng(np.random.SeedSequence([int(map_seed), 99173]))
     h, w = biomes.shape
     patch_r = max(3.5, min(w, h) * 6.0 / 64.0)
-    min_sep = max(6.0, min(w, h) * 0.25)
 
     main_mask = comp_id == 1
 
@@ -167,7 +163,7 @@ def _build_procedural_spawn_groups(
         return [coords], [1]
 
     if cfg.spawn_mode == "clustered":
-        centers = _pick_fertile_centers(biomes, main_mask, 1, rng, min_sep)
+        centers = _pick_fertile_centers(biomes, main_mask, 1, rng)
         cy, cx = centers[0]
         return [_select_fertile_patch(biomes, main_mask, cy, cx, patch_r)], [1]
 
@@ -199,14 +195,14 @@ def _build_procedural_spawn_groups(
     group_cids: list[int] = []
 
     main_foci = n_foci - 1 if (viable_island_cid is not None and n_foci >= 2) else n_foci
-    main_centers = _pick_fertile_centers(biomes, main_mask, main_foci, rng, min_sep)
+    main_centers = _pick_fertile_centers(biomes, main_mask, main_foci, rng)
     for cy, cx in main_centers:
         groups.append(_select_fertile_patch(biomes, main_mask, cy, cx, patch_r))
         group_cids.append(1)
 
     if viable_island_cid is not None:
         isl_mask = comp_id == viable_island_cid
-        isl_centers = _pick_fertile_centers(biomes, isl_mask, 1, rng, min_sep=2.0)
+        isl_centers = _pick_fertile_centers(biomes, isl_mask, 1, rng)
         iy, ix = isl_centers[0]
         groups.append(_select_fertile_patch(biomes, isl_mask, iy, ix, patch_r))
         group_cids.append(viable_island_cid)
@@ -233,6 +229,10 @@ def generate_map(
             m.move_cost_mult = move_cost_mult
             m.passable = passable
             m.component_id = comp_id
+            m.spawn_component_ids = [
+                int(comp_id[int(grp[0, 0]), int(grp[0, 1])]) if grp.shape[0] > 0 else 0
+                for grp in m.spawn_groups
+            ]
             m.metadata["n_components"] = len(comp_sizes)
             m.metadata["component_sizes"] = comp_sizes
         return m
@@ -288,10 +288,14 @@ def generate_map(
         )
 
     main_cap = int(np.sum(max_density[comp_id == 1]))
-    total_viable_cap = int(np.sum(max_density[comp_id >= 1]))
-    if initial_count > 0 and max(main_cap, total_viable_cap) < 2 * initial_count:
+    checked_cap = (
+        main_cap + (int(np.sum(max_density[comp_id == 2])) if len(comp_sizes) > 1 else 0)
+        if pcfg.world_archetype == "isolated_island"
+        else main_cap
+    )
+    if initial_count > 0 and checked_cap < 2 * initial_count:
         raise MapGenerationError(
-            f"Map density capacity ({main_cap}) < 2 * initial_count ({2 * initial_count})."
+            f"Map density capacity ({checked_cap}) < 2 * initial_count ({2 * initial_count})."
         )
 
     spawn_groups, spawn_comp_ids = _build_procedural_spawn_groups(

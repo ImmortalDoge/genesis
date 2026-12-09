@@ -1443,7 +1443,7 @@ def _bench_subprocess_worker(args: tuple[str, int, int, str, int, bool, int, int
     per_seed_tps: list[float] = []
     per_seed_mean_pop: list[float] = []
     snap_kb = 0.0
-    last_end_pop = 0
+    end_pop_seed0 = 0
 
     for idx, s in enumerate(seeds):
         cap = max(20_000, n0 * 2 + 1024)
@@ -1472,9 +1472,9 @@ def _bench_subprocess_worker(args: tuple[str, int, int, str, int, bool, int, int
         per_seed_us_agent.append(us_agent)
         per_seed_tps.append(tps)
         per_seed_mean_pop.append(mean_pop)
-        last_end_pop = state.n_alive
 
         if idx == 0:
+            end_pop_seed0 = state.n_alive
             with tempfile.TemporaryDirectory() as td:
                 snap_prefix = Path(td) / label
                 npz_path, json_path, _ = save_snapshot(state, snap_prefix)
@@ -1497,7 +1497,7 @@ def _bench_subprocess_worker(args: tuple[str, int, int, str, int, bool, int, int
         "n_seeds": len(seeds),
         "start_pop": n0,
         "mean_pop": round(float(np.mean(per_seed_mean_pop)), 1),
-        "end_pop_seed0": last_end_pop,
+        "end_pop_seed0": end_pop_seed0,
         "ms_per_tick_mean": round(float(np.mean(per_seed_ms)), 4),
         "ticks_per_sec_mean": round(float(np.mean(per_seed_tps)), 2),
         "us_per_agent_mean": round(mean_us, 4),

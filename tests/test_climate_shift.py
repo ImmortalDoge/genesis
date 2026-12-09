@@ -190,3 +190,42 @@ def test_snapshot_equivalence_mid_climate_shift(tmp_path: Path) -> None:
     s_res = load_snapshot(snap)
     run(s_res, 70)
     assert compute_state_hash(s_res) == h_cont
+
+
+def test_pure_moisture_shift_at_extreme_temperatures() -> None:
+    """dt == 0 with dm != 0 must keep m_tpc == 1.0 even when Phi(T_base) < phi_floor."""
+    for t_extreme in (-25.0, 45.0):
+        mr_dlite, mk_dlite = _eval_single_cell(
+            t_base=t_extreme, moisture=0.5, delta_t=0.0, delta_m=+0.1, mode="tpc_moisture"
+        )
+        assert np.isclose(mr_dlite, np.exp(0.1), rtol=1e-12)
+        assert np.isclose(mk_dlite, np.exp(0.1) ** 0.6, rtol=1e-12)
+
+        mr_tpc, mk_tpc = _eval_single_cell(
+            t_base=t_extreme, moisture=0.5, delta_t=0.0, delta_m=+0.1, mode="tpc"
+        )
+        assert mr_tpc == 1.0 and mk_tpc == 1.0
+
+
+def test_recovery_monotonic_when_ramp_exceeds_duration() -> None:
+    """Recovery weight must decay monotonically from the peak actually reached during ramp."""
+    from genesis.events import _climate_shift_weight
+
+    ev = EventSpec(
+        id="short_ramp",
+        type="climate_shift",
+        start_tick=10,
+        duration=5,
+        region={"kind": "all"},
+        params={"delta_t": 6.0, "ramp_ticks": 20, "recovery_ticks": 5, "permanent": False},
+    )
+    peak_w, _, _ = _climate_shift_weight(ev, 14)  # last tick before recovery: 5 / 20 = 0.25
+    assert np.isclose(peak_w, 0.25)
+    prev = peak_w
+    for t in range(15, 20):
+        w, _, ended = _climate_shift_weight(ev, t)
+        assert not ended
+        assert 0.0 < w < prev
+        prev = w
+    w_end, _, ended = _climate_shift_weight(ev, 20)
+    assert w_end == 0.0 and ended

@@ -65,7 +65,8 @@ def _climate_shift_weight(ev: EventSpec, t: int) -> tuple[float, bool, bool]:
         return w, started, False
 
     if rec > 0 and t < rec_end:
-        w = float(rec_end - t) / float(rec + 1)
+        peak_w = float(ev.duration) / float(ramp) if (ramp > 0 and ev.duration < ramp) else 1.0
+        w = peak_w * float(rec_end - t) / float(rec + 1)
         return w, False, False
 
     ended = t == rec_end
@@ -84,6 +85,7 @@ class EventEngine:
         }
         # Cached read-only ones matrix for zero-allocation fast path when no events are active (P1a)
         self._m_ones = np.ones((height, width), dtype=np.float64)
+        self._m_ones.setflags(write=False)
         self._clim_m_r = np.ones((height, width), dtype=np.float64)
         self._clim_m_k = np.ones((height, width), dtype=np.float64)
         self._delta_t_buf = np.zeros((height, width), dtype=np.float64)

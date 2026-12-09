@@ -142,6 +142,10 @@ class ProceduralMapConfig:
                 "Must satisfy 0 <= e_sea < e_highlands < e_barrier <= 1 "
                 f"(got {self.e_sea}, {self.e_highlands}, {self.e_barrier})."
             )
+        if self.world_archetype == "isolated_island" and self.e_sea <= 0.0:
+            raise ValueError(
+                "map.procedural.e_sea must be > 0 when world_archetype='isolated_island'."
+            )
         if not (0.0 < self.m_arid < self.m_forest < 1.0):
             raise ValueError(
                 f"Must satisfy 0 < m_arid < m_forest < 1 (got {self.m_arid}, {self.m_forest})."
@@ -557,14 +561,44 @@ class SimConfig:
         if self.horizon < 0:
             raise ValueError("horizon must be >= 0.")
 
+        seen_event_ids: set[str] = set()
         for ev in self.events:
+            if ev.id in seen_event_ids:
+                raise ValueError(f"Duplicate event id: {ev.id!r}.")
+            seen_event_ids.add(ev.id)
             if ev.type not in VALID_EVENT_TYPES:
                 raise ValueError(f"Unsupported event type: {ev.type!r}; expected one of {VALID_EVENT_TYPES}.")
             if ev.start_tick < 0:
                 raise ValueError(f"Event {ev.id!r} start_tick must be >= 0.")
-            if ev.type == "drought" and ev.duration < 1:
-                raise ValueError(f"Drought event {ev.id!r} duration must be >= 1.")
+            if not isinstance(ev.region, dict):
+                raise ValueError(f"Event {ev.id!r} region must be a mapping.")
+            rkind = ev.region.get("kind", "all")
+            if rkind == "all":
+                _check_unknown_keys(ev.region, {"kind"}, f"event.{ev.id}.region")
+            elif rkind == "circle":
+                _check_unknown_keys(ev.region, {"kind", "cx", "cy", "radius"}, f"event.{ev.id}.region")
+                for req in ("cx", "cy", "radius"):
+                    if req not in ev.region:
+                        raise ValueError(f"Event {ev.id!r} circle region missing required key {req!r}.")
+                if float(ev.region["radius"]) < 0.0:
+                    raise ValueError(f"Event {ev.id!r} circle region radius must be >= 0.")
+            elif rkind == "rect":
+                _check_unknown_keys(ev.region, {"kind", "x0", "x1", "y0", "y1"}, f"event.{ev.id}.region")
+                for req in ("x0", "x1", "y0", "y1"):
+                    if req not in ev.region:
+                        raise ValueError(f"Event {ev.id!r} rect region missing required key {req!r}.")
+            else:
+                raise ValueError(
+                    f"Event {ev.id!r} unsupported region kind: {rkind!r}; expected 'all', 'circle', or 'rect'."
+                )
+            if ev.type == "drought":
+                _check_unknown_keys(ev.params, {"m_r", "m_K"}, f"event.{ev.id}.params")
+                if ev.duration < 1:
+                    raise ValueError(f"Drought event {ev.id!r} duration must be >= 1.")
+                if float(ev.params.get("m_r", 0.3)) < 0.0 or float(ev.params.get("m_K", 0.6)) < 0.0:
+                    raise ValueError(f"Drought event {ev.id!r} m_r and m_K must be >= 0.")
             if ev.type == "blight":
+                _check_unknown_keys(ev.params, {"destroy_fraction"}, f"event.{ev.id}.params")
                 frac = float(ev.params.get("destroy_fraction", 0.5))
                 if not (0.0 <= frac <= 1.0):
                     raise ValueError(f"Blight event {ev.id!r} destroy_fraction must be in [0, 1].")

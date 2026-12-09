@@ -232,3 +232,23 @@ def test_map_preview_4panel_5panel_and_cli(tmp_path: Path) -> None:
         ]
     )
     assert cli_out.is_file() and cli_out.stat().st_size > 10_000
+
+
+def test_preset_biome_overrides_updates_spawn_component_ids_and_readonly_m_ones() -> None:
+    from genesis.events import EventEngine
+
+    m = generate_map(
+        MapConfig(
+            width=64,
+            height=64,
+            mode="preset",
+            preset="two_oases",
+            biome_overrides={"arid": {"passable": False}},
+        )
+    )
+    # Blocking the central arid belt splits two_oases into two disconnected components
+    assert m.metadata["n_components"] == 2
+    assert len(set(m.spawn_component_ids)) == 2
+
+    ev = EventEngine([], 16, 16)
+    assert not ev._m_ones.flags.writeable
