@@ -29,19 +29,26 @@ from genesis.experiments import (
 
 
 def test_core_never_imports_analytics_optional_deps() -> None:
-    """ADR-0001 C4 architectural guard: src/genesis/core/ must never import polars, duckdb, or pyarrow."""
+    """ADR-0001 C4 architectural guard: src/genesis/core/ must never import analytics or optional deps."""
     forbidden = {"polars", "duckdb", "pyarrow", "pandas", "mesa", "simpy"}
-    core_dir = Path("src/genesis/core")
-    for py_file in sorted(core_dir.glob("*.py")):
+    core_dir = Path(__file__).resolve().parents[1] / "src" / "genesis" / "core"
+    py_files = sorted(core_dir.glob("*.py"))
+    assert py_files, f"Expected core Python modules in {core_dir}"
+    for py_file in py_files:
         tree = ast.parse(py_file.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     root = alias.name.split(".")[0]
                     assert root not in forbidden, f"{py_file} imports forbidden dep {root!r}"
+                    assert alias.name != "genesis.analytics", f"{py_file} imports genesis.analytics"
             elif isinstance(node, ast.ImportFrom) and node.module:
                 root = node.module.split(".")[0]
                 assert root not in forbidden, f"{py_file} imports forbidden dep {root!r}"
+                assert not node.module.startswith("genesis.analytics"), f"{py_file} imports {node.module!r}"
+                if node.module == "genesis":
+                    for alias in node.names:
+                        assert alias.name != "analytics", f"{py_file} imports genesis.analytics"
 
 
 def test_csv_default_and_auto_fallback_without_polars(tmp_path: Path) -> None:
@@ -64,8 +71,20 @@ def test_csv_default_and_auto_fallback_without_polars(tmp_path: Path) -> None:
     with patch("genesis.analytics._require_polars", side_effect=ImportError("Install genesis[analytics]")):
         with pytest.raises(ImportError, match="genesis\\[analytics\\]"):
             write_table_artifacts(rows, tmp_path / "pq_fail", stem="runs", fmt="parquet")
+        both_dir = tmp_path / "both_fail"
         with pytest.raises(ImportError, match="genesis\\[analytics\\]"):
-            write_table_artifacts(rows, tmp_path / "both_fail", stem="runs", fmt="both")
+            write_table_artifacts(rows, both_dir, stem="runs", fmt="both")
+        # Must fail atomically before writing any partial CSV
+        assert not (both_dir / "runs.csv").exists()
+
+        # SeriesRunner and execute_single_run must fail fast before creating dirs / running simulation
+        with pytest.raises(ImportError, match="genesis\\[analytics\\]"):
+            SeriesRunner(tmp_path / "sr_fail", table_format="parquet")
+        assert not (tmp_path / "sr_fail").exists()
+
+        with pytest.raises(ImportError, match="genesis\\[analytics\\]"):
+            execute_single_run(SimConfig(horizon=100), tmp_path / "run_fail", "fail", output_format="both")
+        assert not (tmp_path / "run_fail").exists()
 
     with patch("genesis.analytics._require_duckdb", side_effect=ImportError("Install genesis[analytics]")):
         with pytest.raises(ImportError, match="genesis\\[analytics\\]"):
@@ -196,3 +215,49 @@ def test_series_runner_and_v01b_study_runners(tmp_path: Path) -> None:
     assert rep_i["total_cross_migrations"] == 0
     assert (tmp_path / "isl_ab" / "runs.csv").is_file()
     assert (tmp_path / "isl_ab" / "series_manifest.json").is_file()
+
+
+def test_parquet_fieldnames_alignment_and_cli_plot_parquet(tmp_path: Path) -> None:
+    """Verify write_table_parquet preserves missing fieldnames as None and `genesis plot` reads metrics.parquet."""
+    from genesis.cli import main as cli_main
+
+    captured: dict[str, object] = {}
+
+    class _FakeDF:
+        def __init__(self, data, infer_schema_length=None):
+            captured["data"] = data
+            self.columns = list(data[0].keys()) if isinstance(data, list) and data else []
+
+        def select(self, cols):
+            captured["selected"] = list(cols)
+            return self
+
+        def write_parquet(self, path, compression="zstd"):
+            Path(path).write_bytes(b"FAKE_PARQUET")
+
+        def to_dicts(self):
+            return captured["data"]
+
+    fake_pl = SimpleNamespace(DataFrame=_FakeDF, read_parquet=lambda p: _FakeDF(captured["data"]))
+    with patch("genesis.analytics._require_polars", return_value=fake_pl):
+        pq = write_table_parquet(
+            [{"seed": 1, "pop": 50}],
+            tmp_path / "aligned.parquet",
+            fieldnames=["seed", "pop", "missing_col"],
+        )
+        assert pq.is_file()
+        assert captured["selected"] == ["seed", "pop", "missing_col"]
+        assert captured["data"] == [{"seed": 1, "pop": 50, "missing_col": None}]
+
+    # Simulate a parquet-only run directory and verify `genesis plot` renders PNG via read_table
+    run_dir = tmp_path / "pq_only_run"
+    run_dir.mkdir()
+    (run_dir / "metrics.parquet").write_bytes(b"FAKE_PARQUET")
+    fake_rows = [
+        {"tick": 1, "n_alive": 100, "total_food": 500.0, "mean_vision": 0.5, "mean_storage": 0.5, "mean_mobility": 0.5},
+        {"tick": 2, "n_alive": 0, "total_food": 480.0, "mean_vision": None, "mean_storage": None, "mean_mobility": None},
+    ]
+    with patch("genesis.cli.read_table", return_value=fake_rows):
+        cli_main(["plot", str(run_dir)])
+    out_png = run_dir / "summary.png"
+    assert out_png.is_file() and out_png.stat().st_size > 1_000

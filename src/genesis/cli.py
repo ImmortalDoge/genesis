@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
-from genesis.analytics import VALID_TABLE_FORMATS
+from genesis.analytics import VALID_TABLE_FORMATS, read_table
 from genesis.config import EventSpec, SimConfig
 from genesis.experiments import (
     execute_single_run,
@@ -143,23 +143,32 @@ def _cmd_experiment(args: argparse.Namespace) -> None:
 
 
 def _cmd_plot(args: argparse.Namespace) -> None:
-    import csv
-
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    csv_path = Path(args.run_dir) / "metrics.csv"
+    run_path = Path(args.run_dir)
+    csv_path = run_path / "metrics.csv"
+    pq_path = run_path / "metrics.parquet"
+    if csv_path.is_file():
+        metrics_path = csv_path
+    elif pq_path.is_file():
+        metrics_path = pq_path
+    else:
+        raise FileNotFoundError(
+            f"Neither metrics.csv nor metrics.parquet found in {run_path}."
+        )
+
     ticks, pop, food, g_v, g_s, g_m = [], [], [], [], [], []
-    with open(csv_path, "r", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            ticks.append(int(row["tick"]))
-            pop.append(int(row["n_alive"]))
-            food.append(float(row["total_food"]))
-            g_v.append(float(row["mean_vision"]) if row["mean_vision"] else float("nan"))
-            g_s.append(float(row["mean_storage"]) if row["mean_storage"] else float("nan"))
-            g_m.append(float(row["mean_mobility"]) if row["mean_mobility"] else float("nan"))
+    for row in read_table(metrics_path):
+        ticks.append(int(row["tick"]))
+        pop.append(int(row["n_alive"]))
+        food.append(float(row["total_food"]))
+        mv, ms, mm = row.get("mean_vision"), row.get("mean_storage"), row.get("mean_mobility")
+        g_v.append(float(mv) if mv not in ("", None) else float("nan"))
+        g_s.append(float(ms) if ms not in ("", None) else float("nan"))
+        g_m.append(float(mm) if mm not in ("", None) else float("nan"))
 
     fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
     axes[0].plot(ticks, pop, label="Population")
@@ -175,8 +184,9 @@ def _cmd_plot(args: argparse.Namespace) -> None:
     axes[2].set_xlabel("Tick")
     axes[2].legend()
     fig.tight_layout()
-    out_png = Path(args.out) if args.out else Path(args.run_dir) / "summary.png"
+    out_png = Path(args.out) if args.out else run_path / "summary.png"
     fig.savefig(out_png, dpi=140)
+    plt.close(fig)
     print(f"Saved plot to {out_png}")
 
 

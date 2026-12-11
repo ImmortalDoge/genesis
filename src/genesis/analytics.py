@@ -90,6 +90,14 @@ def write_table_csv(
     return out
 
 
+def validate_table_format(fmt: str) -> None:
+    """Validate table format name and fail fast if Parquet is requested without Polars."""
+    if fmt not in VALID_TABLE_FORMATS:
+        raise ValueError(f"Unsupported table format {fmt!r}; expected one of {VALID_TABLE_FORMATS}.")
+    if fmt in ("parquet", "both"):
+        _require_polars()
+
+
 def write_table_parquet(
     rows: Sequence[dict[str, Any]],
     path: str | Path,
@@ -100,16 +108,22 @@ def write_table_parquet(
     pl = _require_polars()
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    clean_rows = [_sanitize_row_for_parquet(r) for r in rows]
+    if fieldnames is not None:
+        cols = list(fieldnames)
+        clean_rows = [
+            {c: (None if r.get(c) == "" else r.get(c)) for c in cols}
+            for r in rows
+        ]
+    else:
+        cols = None
+        clean_rows = [_sanitize_row_for_parquet(r) for r in rows]
+
     if clean_rows:
         df = pl.DataFrame(clean_rows, infer_schema_length=len(clean_rows))
-        if fieldnames is not None:
-            keep = [c for c in fieldnames if c in df.columns]
-            if keep:
-                df = df.select(keep)
+        if cols is not None:
+            df = df.select(cols)
     else:
-        cols = list(fieldnames) if fieldnames else []
-        df = pl.DataFrame({c: [] for c in cols})
+        df = pl.DataFrame({c: [] for c in (cols or [])})
     df.write_parquet(out, compression=compression)
     return out
 
@@ -131,8 +145,7 @@ def write_table_artifacts(
       - `auto`: always writes `<stem>.csv`, and also writes `<stem>.parquet` if Polars is installed.
     Returns mapping of written artifact keys (`"csv"`, `"parquet"`) to relative filenames.
     """
-    if fmt not in VALID_TABLE_FORMATS:
-        raise ValueError(f"Unsupported table format {fmt!r}; expected one of {VALID_TABLE_FORMATS}.")
+    validate_table_format(fmt)
 
     base = Path(out_dir)
     base.mkdir(parents=True, exist_ok=True)

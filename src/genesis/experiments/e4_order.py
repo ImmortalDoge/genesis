@@ -106,8 +106,14 @@ def run_e4_order_sensitivity(
         "effective_base_config": SimConfig(horizon=horizon, r_multiplier=r_mult).to_dict(),
         "tost": tost_results,
         "seed_values": {
-            "random": {k: [round(r[k], 5) for r in rnd] for k in ("final_pop", *GENE_NAMES, "e_max", "r_cont")},
-            "id": {k: [round(r[k], 5) for r in ord_id] for k in ("final_pop", *GENE_NAMES, "e_max", "r_cont")},
+            "random": {
+                k: [None if np.isnan(r[k]) else round(float(r[k]), 5) for r in rnd]
+                for k in ("final_pop", *GENE_NAMES, "e_max", "r_cont")
+            },
+            "id": {
+                k: [None if np.isnan(r[k]) else round(float(r[k]), 5) for r in ord_id]
+                for k in ("final_pop", *GENE_NAMES, "e_max", "r_cont")
+            },
         },
     }
     runner.save_manifest(report)

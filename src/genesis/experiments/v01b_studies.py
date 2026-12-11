@@ -250,8 +250,10 @@ def _worker_isolated_island(args: tuple[int, int, int, int, int]) -> dict[str, A
     st = create_initial_state(cfg)
     am0 = st.alive
     c0 = st.component_id[st.y[am0], st.x[am0]]
+    isl_cids = c0[c0 > 1]
+    isl_cid = int(isl_cids[0]) if isl_cids.size > 0 else 2
     lin_main_0 = set(int(v) for v in st.lineage_id[am0][c0 == 1])
-    lin_isl_0 = set(int(v) for v in st.lineage_id[am0][c0 == 2])
+    lin_isl_0 = set(int(v) for v in st.lineage_id[am0][c0 == isl_cid])
 
     run(st, horizon)
     am = st.alive
@@ -261,7 +263,7 @@ def _worker_isolated_island(args: tuple[int, int, int, int, int]) -> dict[str, A
     isl_mask = np.zeros_like(am)
     if alive_idx.size > 0:
         main_mask[alive_idx[c_end == 1]] = True
-        isl_mask[alive_idx[c_end == 2]] = True
+        isl_mask[alive_idx[c_end == isl_cid]] = True
 
     lin_main_end = set(int(v) for v in st.lineage_id[main_mask])
     lin_isl_end = set(int(v) for v in st.lineage_id[isl_mask])

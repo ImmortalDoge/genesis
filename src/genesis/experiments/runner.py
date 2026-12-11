@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence, TypeVar
 
 from genesis import MODEL_ID, SCHEMA_VERSION, SEMANTICS_VERSION
-from genesis.analytics import VALID_TABLE_FORMATS, write_table_artifacts
+from genesis.analytics import validate_table_format, write_table_artifacts
 from genesis.config import SimConfig
 from genesis.core.chronicle import Chronicle
 from genesis.core.engine import step
@@ -71,10 +71,7 @@ class SeriesRunner:
     table_format: str = "csv"
 
     def __post_init__(self) -> None:
-        if self.table_format not in VALID_TABLE_FORMATS:
-            raise ValueError(
-                f"Unsupported table_format {self.table_format!r}; expected one of {VALID_TABLE_FORMATS}."
-            )
+        validate_table_format(self.table_format)
         self.out_path = Path(self.out_dir)
         self.out_path.mkdir(parents=True, exist_ok=True)
         self.effective_workers = compute_safe_workers(
@@ -139,10 +136,7 @@ def execute_single_run(
     output_format: str = "csv",
 ) -> tuple[WorldState, list[dict[str, Any]], dict[str, Any]]:
     """Run a single simulation, saving config, manifest, CSV/Parquet metrics, chronicle, and snapshots."""
-    if output_format not in VALID_TABLE_FORMATS:
-        raise ValueError(
-            f"Unsupported output_format {output_format!r}; expected one of {VALID_TABLE_FORMATS}."
-        )
+    validate_table_format(output_format)
     out = Path(run_dir)
     out.mkdir(parents=True, exist_ok=True)
     snap_set = set(snapshot_ticks or [])
