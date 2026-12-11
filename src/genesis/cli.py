@@ -6,12 +6,14 @@ import argparse
 import json
 from pathlib import Path
 
+from genesis.analytics import VALID_TABLE_FORMATS, read_table
 from genesis.config import EventSpec, SimConfig
 from genesis.experiments import (
     execute_single_run,
     run_b1_ablation,
     run_b2_behavior_sweep,
     run_benchmarks,
+    run_climate_ab,
     run_e1_calibration,
     run_e1_extinction_boundary,
     run_e2_prime_gradient,
@@ -19,6 +21,7 @@ from genesis.experiments import (
     run_e3_drought,
     run_e3_prime_drought_deep,
     run_e4_order_sensitivity,
+    run_isolated_island,
 )
 from genesis.worldgen.preview import render_config_map_preview
 
@@ -36,6 +39,7 @@ def _cmd_run(args: argparse.Namespace) -> None:
         run_dir=out_dir,
         experiment_id=out_dir.name,
         snapshot_ticks=snaps,
+        output_format=args.format,
     )
     print(
         f"Done: tick={state.tick}, n_alive={state.n_alive}, "
@@ -65,6 +69,7 @@ def _cmd_branch(args: argparse.Namespace) -> None:
         experiment_id=out_dir.name,
         branch_name=args.name,
         parent_snapshot_prefix=args.parent_snapshot,
+        output_format=args.format,
     )
     print(f"Branch '{args.name}' finished: tick={state.tick}, n_alive={state.n_alive}, out={out_dir}")
 
@@ -105,7 +110,11 @@ def _cmd_benchmark(args: argparse.Namespace) -> None:
 def _cmd_experiment(args: argparse.Namespace) -> None:
     out_dir = Path(args.out)
     seeds = list(range(args.seed_start, args.seed_start + args.n_seeds)) if args.n_seeds else None
-    kw = {"cpu_frac": args.max_cpu_frac, "max_ram_gb": args.max_ram_gb}
+    kw = {
+        "cpu_frac": args.max_cpu_frac,
+        "max_ram_gb": args.max_ram_gb,
+        "table_format": args.format,
+    }
     if args.exp == "e1":
         rep = run_e1_calibration(out_dir, seeds=seeds, horizon=args.ticks or 1000, **kw)
     elif args.exp == "e1_boundary":
@@ -124,29 +133,42 @@ def _cmd_experiment(args: argparse.Namespace) -> None:
         rep = run_b1_ablation(out_dir, seeds=seeds, **kw)
     elif args.exp == "b2_behavior":
         rep = run_b2_behavior_sweep(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
+    elif args.exp == "climate_ab":
+        rep = run_climate_ab(out_dir, seeds=seeds, delta_t=args.delta_t, delta_m=args.delta_m, **kw)
+    elif args.exp == "isolated_island":
+        rep = run_isolated_island(out_dir, seeds=seeds, horizon=args.ticks or 1200, **kw)
     else:
         raise ValueError(f"Unknown experiment: {args.exp}")
     print(json.dumps(rep, indent=2, ensure_ascii=False))
 
 
 def _cmd_plot(args: argparse.Namespace) -> None:
-    import csv
-
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    csv_path = Path(args.run_dir) / "metrics.csv"
+    run_path = Path(args.run_dir)
+    csv_path = run_path / "metrics.csv"
+    pq_path = run_path / "metrics.parquet"
+    if csv_path.is_file():
+        metrics_path = csv_path
+    elif pq_path.is_file():
+        metrics_path = pq_path
+    else:
+        raise FileNotFoundError(
+            f"Neither metrics.csv nor metrics.parquet found in {run_path}."
+        )
+
     ticks, pop, food, g_v, g_s, g_m = [], [], [], [], [], []
-    with open(csv_path, "r", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            ticks.append(int(row["tick"]))
-            pop.append(int(row["n_alive"]))
-            food.append(float(row["total_food"]))
-            g_v.append(float(row["mean_vision"]) if row["mean_vision"] else float("nan"))
-            g_s.append(float(row["mean_storage"]) if row["mean_storage"] else float("nan"))
-            g_m.append(float(row["mean_mobility"]) if row["mean_mobility"] else float("nan"))
+    for row in read_table(metrics_path):
+        ticks.append(int(row["tick"]))
+        pop.append(int(row["n_alive"]))
+        food.append(float(row["total_food"]))
+        mv, ms, mm = row.get("mean_vision"), row.get("mean_storage"), row.get("mean_mobility")
+        g_v.append(float(mv) if mv not in ("", None) else float("nan"))
+        g_s.append(float(ms) if ms not in ("", None) else float("nan"))
+        g_m.append(float(mm) if mm not in ("", None) else float("nan"))
 
     fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
     axes[0].plot(ticks, pop, label="Population")
@@ -162,8 +184,9 @@ def _cmd_plot(args: argparse.Namespace) -> None:
     axes[2].set_xlabel("Tick")
     axes[2].legend()
     fig.tight_layout()
-    out_png = Path(args.out) if args.out else Path(args.run_dir) / "summary.png"
+    out_png = Path(args.out) if args.out else run_path / "summary.png"
     fig.savefig(out_png, dpi=140)
+    plt.close(fig)
     print(f"Saved plot to {out_png}")
 
 
@@ -176,6 +199,7 @@ def main(argv: list[str] | None = None) -> None:
     p_run.add_argument("--seed", type=int, default=None)
     p_run.add_argument("--ticks", type=int, default=None)
     p_run.add_argument("--snapshot-at", nargs="*", default=[])
+    p_run.add_argument("--format", type=str, choices=VALID_TABLE_FORMATS, default="csv")
     p_run.add_argument("--out", type=str, required=True)
     p_run.set_defaults(func=_cmd_run)
 
@@ -187,6 +211,7 @@ def main(argv: list[str] | None = None) -> None:
     p_br.add_argument("--drought", action="store_true")
     p_br.add_argument("--drought-start", type=int, default=401)
     p_br.add_argument("--drought-duration", type=int, default=150)
+    p_br.add_argument("--format", type=str, choices=VALID_TABLE_FORMATS, default="csv")
     p_br.add_argument("--out", type=str, required=True)
     p_br.set_defaults(func=_cmd_branch)
 
@@ -207,15 +232,33 @@ def main(argv: list[str] | None = None) -> None:
     p_bench.add_argument("--n-seeds", type=int, default=5)
     p_bench.set_defaults(func=_cmd_benchmark)
 
-    p_exp = sub.add_parser("experiment", help="Run E1..E4, E2', E3', B1_ablation, or B2_behavior")
+    p_exp = sub.add_parser(
+        "experiment",
+        help="Run E1..E4, E2', E3', B1_ablation, B2_behavior, climate_ab, or isolated_island",
+    )
     p_exp.add_argument(
         "exp",
-        choices=["e1", "e1_boundary", "e2", "e2_prime", "e3", "e3_prime", "e4", "b1_ablation", "b2_behavior"],
+        choices=[
+            "e1",
+            "e1_boundary",
+            "e2",
+            "e2_prime",
+            "e3",
+            "e3_prime",
+            "e4",
+            "b1_ablation",
+            "b2_behavior",
+            "climate_ab",
+            "isolated_island",
+        ],
     )
     p_exp.add_argument("--out", type=str, required=True)
     p_exp.add_argument("--n-seeds", type=int, default=None)
     p_exp.add_argument("--seed-start", type=int, default=0)
     p_exp.add_argument("--ticks", type=int, default=None)
+    p_exp.add_argument("--delta-t", type=float, default=6.0)
+    p_exp.add_argument("--delta-m", type=float, default=0.0)
+    p_exp.add_argument("--format", type=str, choices=VALID_TABLE_FORMATS, default="csv")
     p_exp.add_argument("--max-cpu-frac", type=float, default=0.8)
     p_exp.add_argument("--max-ram-gb", type=float, default=8.0)
     p_exp.set_defaults(func=_cmd_experiment)
