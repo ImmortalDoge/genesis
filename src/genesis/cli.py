@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
-from genesis.analytics import VALID_TABLE_FORMATS, read_table
+from genesis.analytics import VALID_TABLE_FORMATS, query_parquet_duckdb, read_table
 from genesis.config import EventSpec, SimConfig
 from genesis.core.decision_log import VALID_DECISIONS_FORMATS
 from genesis.experiments import (
@@ -229,6 +229,37 @@ def _cmd_experiment(args: argparse.Namespace) -> None:
     print(json.dumps(rep, indent=2, ensure_ascii=False))
 
 
+def _cmd_query(args: argparse.Namespace) -> None:
+    rows = query_parquet_duckdb(args.sql)
+    if args.format == "json":
+        print(json.dumps(rows, indent=2, ensure_ascii=False, default=str))
+        return
+    if args.format == "csv":
+        import csv as _csv
+        import io
+
+        if not rows:
+            return
+        buf = io.StringIO()
+        w = _csv.DictWriter(buf, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+        print(buf.getvalue(), end="")
+        return
+    # Compact aligned text table
+    if not rows:
+        print("(0 rows)")
+        return
+    cols = list(rows[0].keys())
+    widths = {c: max(len(c), *(len(str(r.get(c, ""))) for r in rows)) for c in cols}
+    header = " | ".join(c.ljust(widths[c]) for c in cols)
+    sep = "-+-".join("-" * widths[c] for c in cols)
+    print(header)
+    print(sep)
+    for r in rows:
+        print(" | ".join(str(r.get(c, "")).ljust(widths[c]) for c in cols))
+
+
 def _cmd_plot(args: argparse.Namespace) -> None:
     import matplotlib
 
@@ -364,6 +395,11 @@ def main(argv: list[str] | None = None) -> None:
     p_plot.add_argument("run_dir", type=str)
     p_plot.add_argument("--out", type=str, default=None)
     p_plot.set_defaults(func=_cmd_plot)
+
+    p_query = sub.add_parser("query", help="Run ad-hoc DuckDB SQL query over runs/*.parquet (requires genesis[analytics])")
+    p_query.add_argument("sql", type=str, help="SQL query (e.g. SELECT * FROM read_parquet('runs/**/runs.parquet'))")
+    p_query.add_argument("--format", type=str, choices=["table", "json", "csv"], default="table")
+    p_query.set_defaults(func=_cmd_query)
 
     parsed = parser.parse_args(argv)
     parsed.func(parsed)

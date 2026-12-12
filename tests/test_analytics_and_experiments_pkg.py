@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from genesis.analytics import (
+    duckdb_session,
     has_duckdb,
     has_polars,
     query_parquet_duckdb,
@@ -261,3 +262,35 @@ def test_parquet_fieldnames_alignment_and_cli_plot_parquet(tmp_path: Path) -> No
         cli_main(["plot", str(run_dir)])
     out_png = run_dir / "summary.png"
     assert out_png.is_file() and out_png.stat().st_size > 1_000
+
+
+def test_duckdb_session_and_cli_query(capsys: pytest.CaptureFixture[str]) -> None:
+    """ENG-09: Verify reusable duckdb_session() and `genesis query` CLI (real or mocked)."""
+    from genesis.cli import main as cli_main
+
+    if has_duckdb():
+        with duckdb_session() as con:
+            r1 = query_parquet_duckdb("SELECT 40 + 2 AS ans", con=con)
+            r2 = query_parquet_duckdb("SELECT 'ok' AS status, 7 AS n", con=con)
+        assert r1 == [{"ans": 42}]
+        assert r2 == [{"status": "ok", "n": 7}]
+
+        cli_main(["query", "SELECT 1 AS a, 'x' AS b", "--format", "json"])
+        out_json = json.loads(capsys.readouterr().out)
+        assert out_json == [{"a": 1, "b": "x"}]
+
+        cli_main(["query", "SELECT 1 AS a, 'x' AS b", "--format", "table"])
+        out_tbl = capsys.readouterr().out
+        assert "a | b" in out_tbl and "1 | x" in out_tbl
+    else:
+        with patch("genesis.cli.query_parquet_duckdb", return_value=[{"regime": "warm", "n": 10}]):
+            cli_main(["query", "SELECT 1", "--format", "json"])
+            assert json.loads(capsys.readouterr().out) == [{"regime": "warm", "n": 10}]
+
+            cli_main(["query", "SELECT 1", "--format", "csv"])
+            out_csv = capsys.readouterr().out
+            assert "regime,n" in out_csv and "warm,10" in out_csv
+
+            cli_main(["query", "SELECT 1", "--format", "table"])
+            out_tbl = capsys.readouterr().out
+            assert "regime | n" in out_tbl and "warm" in out_tbl
