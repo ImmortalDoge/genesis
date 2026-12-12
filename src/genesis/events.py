@@ -90,11 +90,40 @@ class EventEngine:
         self._clim_m_k = np.ones((height, width), dtype=np.float64)
         self._delta_t_buf = np.zeros((height, width), dtype=np.float64)
         self._delta_m_buf = np.zeros((height, width), dtype=np.float64)
+        # Read-only diagnostics for ReplayRecorder (always reset at start of apply_for_tick)
+        self._last_has_climate_shift: bool = False
+        self._last_has_k_eff_mod: bool = False
+        self._last_active_event_mask: int = 0
+        self._last_started_events: list[str] = []
+        self._last_ended_events: list[str] = []
+
+    @property
+    def last_climate_maps(self) -> tuple[bool, bool, np.ndarray, np.ndarray, int]:
+        """Read-only snapshot of last tick's (has_climate_shift, has_k_eff_mod, delta_t, m_r_clim, active_mask)."""
+        return (
+            self._last_has_climate_shift,
+            self._last_has_k_eff_mod,
+            self._delta_t_buf,
+            self._clim_m_r,
+            self._last_active_event_mask,
+        )
+
+    @property
+    def last_event_transitions(self) -> tuple[list[str], list[str]]:
+        """Read-only (started_events, ended_events) from the most recent apply_for_tick call."""
+        return self._last_started_events, self._last_ended_events
 
     def apply_for_tick(
         self, state: WorldState
     ) -> tuple[np.ndarray, np.ndarray, float, float, list[str], list[str]]:
         """Compute (m_r_map, m_k_map, shock_loss, mean_delta_t, started_events, ended_events)."""
+        # Mandatory reset before any early return so stale shock buffers never leak after events end
+        self._last_has_climate_shift = False
+        self._last_has_k_eff_mod = False
+        self._last_active_event_mask = 0
+        self._last_started_events = []
+        self._last_ended_events = []
+
         if not self.events:
             return self._m_ones, self._m_ones, 0.0, 0.0, [], []
 
@@ -106,10 +135,13 @@ class EventEngine:
         ended: list[str] = []
 
         has_climate_shift = False
+        has_k_eff_mod = False
+        active_mask = 0
         climate_mode_override: str | None = None
 
-        for ev in self.events:
+        for ev_idx, ev in enumerate(self.events):
             mask = self._masks[ev.id]
+            bit = (1 << ev_idx) if ev_idx < 16 else 0
             if ev.type == "drought":
                 end_tick = ev.start_tick + ev.duration
                 if t == ev.start_tick:
@@ -122,6 +154,8 @@ class EventEngine:
                     m_k = float(ev.params.get("m_K", 0.6))
                     m_r_map[mask] *= m_r
                     m_k_map[mask] *= m_k
+                    has_k_eff_mod = True
+                    active_mask |= bit
                 elif t == end_tick:
                     ended.append(ev.id)
 
@@ -134,6 +168,7 @@ class EventEngine:
                     state.applied_one_shot_events.append(ev.id)
                     started.append(ev.id)
                     ended.append(ev.id)
+                    active_mask |= bit
 
             elif ev.type == "climate_shift":
                 w, ev_start, ev_end = _climate_shift_weight(ev, t)
@@ -146,6 +181,8 @@ class EventEngine:
                         self._delta_t_buf.fill(0.0)
                         self._delta_m_buf.fill(0.0)
                         has_climate_shift = True
+                    has_k_eff_mod = True
+                    active_mask |= bit
                     dt_val = float(ev.params.get("delta_t", 0.0)) * w
                     dm_val = float(ev.params.get("delta_m", 0.0)) * w
                     if dt_val != 0.0:
@@ -192,6 +229,12 @@ class EventEngine:
 
             if np.any(state.passable):
                 mean_delta_t = float(np.mean(self._delta_t_buf[state.passable]))
+
+        self._last_has_climate_shift = has_climate_shift
+        self._last_has_k_eff_mod = has_k_eff_mod
+        self._last_active_event_mask = active_mask
+        self._last_started_events = started
+        self._last_ended_events = ended
 
         if m_r_map is None:
             return self._m_ones, self._m_ones, shock_loss, mean_delta_t, started, ended

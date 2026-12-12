@@ -15,15 +15,16 @@ from genesis.worldgen.biomes import BIOME_NAMES, NUM_BIOMES
 from genesis.worldgen.generator import generate_map
 from genesis.worldgen.presets import MapData
 
-# Contrasting palette for all 7 biomes (0..6)
+# Contrasting earthy palette for all 7 biomes (0..6): blue is reserved strictly for impassable water (6);
+# river_oasis (5) is a harmonious lush valley meadow green (no neon clash with plains/forest).
 BIOME_RGB = np.array(
     [
-        [68, 68, 76],     # 0: barrier (mountain rock)
-        [222, 189, 122],  # 1: arid (desert sand)
-        [156, 134, 114],  # 2: highlands (alpine brown)
-        [168, 212, 126],  # 3: plains (savanna/steppe green)
-        [52, 138, 68],    # 4: forest_fertile (deep forest)
-        [56, 186, 198],   # 5: river_oasis (turquoise oasis/riverbank)
+        [78, 78, 86],     # 0: barrier (mountain rock)
+        [216, 192, 140],  # 1: arid (warm desert sand)
+        [156, 140, 122],  # 2: highlands (alpine brown)
+        [188, 198, 134],  # 3: plains (warm steppe/savanna)
+        [74, 128, 76],    # 4: forest_fertile (deep pine/forest green)
+        [116, 168, 92],   # 5: river_oasis (fertile floodplain meadow)
         [34, 92, 168],    # 6: water (deep sea/lake)
     ],
     dtype=np.uint8,

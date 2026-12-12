@@ -9,6 +9,23 @@ import numpy as np
 
 from genesis.core.chronicle import Chronicle
 from genesis.core.decision import evaluate_agent_decision_p1a_plus
+from genesis.core.decision_log import (
+    _EMPTY_DECISION_BUFFERS,
+    _EMPTY_TRACKED_IDS,
+    OUTCOME_DIED_AGE,
+    OUTCOME_DIED_STARVATION,
+    OUTCOME_FORAGE,
+    OUTCOME_MOVE,
+    OUTCOME_REPRO_FALLBACK_REST,
+    OUTCOME_REPRODUCE,
+    OUTCOME_REST,
+    TRACK_MODE_OFF,
+    DecisionTracker,
+    TickDecisionBuffers,
+    is_id_tracked,
+    record_agent_decision,
+    record_terminal_death,
+)
 from genesis.core.environment import step_environment_kernel
 from genesis.core.genetics import (
     GENE_MOBILITY,
@@ -44,16 +61,22 @@ from genesis.events import EventEngine
 
 @nb.njit(fastmath=False, parallel=False, cache=True)
 def _step_aging_and_metabolism_kernel(
+    tick: int,
+    agent_id: np.ndarray,
     alive: np.ndarray,
     x: np.ndarray,
     y: np.ndarray,
     energy: np.ndarray,
     age: np.ndarray,
     last_action: np.ndarray,
+    heading: np.ndarray,
+    mem_x: np.ndarray,
+    mem_y: np.ndarray,
     genome: np.ndarray,
     lineage_id: np.ndarray,
     lineage_counts: np.ndarray,
     active_lineages: int,
+    food: np.ndarray,
     agent_count: np.ndarray,
     free_slots: np.ndarray,
     n_free: int,
@@ -61,10 +84,16 @@ def _step_aging_and_metabolism_kernel(
     n_alive: int,
     rng_states: np.ndarray,
     p: KernelParams,
-) -> tuple[int, int, int, int, int, int, float, float]:
+    track_mode: int,
+    tracked_ids: np.ndarray,
+    min_tid: int,
+    max_tid: int,
+    dec_bufs: TickDecisionBuffers,
+) -> tuple[int, int, int, int, int, int, float, float, int]:
     """Increment age, burn metabolism, apply starvation and Gompertz mortality, compacting alive_by_id in O(N).
 
-    Returns (n_free, n_alive, active_lineages, deaths_starv, deaths_age, death_age_sum, metabolism_burn, death_loss).
+    Returns (n_free, n_alive, active_lineages, deaths_starv, deaths_age, death_age_sum,
+             metabolism_burn, death_loss, n_logged).
     """
     deaths_starv = 0
     deaths_age = 0
@@ -73,6 +102,7 @@ def _step_aging_and_metabolism_kernel(
     death_loss = 0.0
     lin_cap = lineage_counts.shape[0]
     write_idx = 0
+    n_logged = 0
 
     for idx in range(n_alive):
         slot = int(alive_by_id[idx])
@@ -99,6 +129,27 @@ def _step_aging_and_metabolism_kernel(
 
             e = energy[slot]
             if e <= cost:
+                if track_mode != 0:
+                    aid = int(agent_id[slot])
+                    if track_mode == 2 or is_id_tracked(aid, tracked_ids, min_tid, max_tid):
+                        ax_d = int(x[slot])
+                        ay_d = int(y[slot])
+                        n_logged = record_terminal_death(
+                            dec_bufs,
+                            n_logged,
+                            tick,
+                            aid,
+                            ax_d,
+                            ay_d,
+                            e,
+                            food[ay_d, ax_d],
+                            a,
+                            int(agent_count[ay_d, ax_d]) - 1,
+                            int(heading[slot]),
+                            int(mem_x[slot]),
+                            int(mem_y[slot]),
+                            OUTCOME_DIED_STARVATION,
+                        )
                 metabolism_burn += e
                 energy[slot] = 0.0
                 alive[slot] = False
@@ -125,6 +176,27 @@ def _step_aging_and_metabolism_kernel(
                     dies_age = True
 
             if dies_age:
+                if track_mode != 0:
+                    aid = int(agent_id[slot])
+                    if track_mode == 2 or is_id_tracked(aid, tracked_ids, min_tid, max_tid):
+                        ax_d = int(x[slot])
+                        ay_d = int(y[slot])
+                        n_logged = record_terminal_death(
+                            dec_bufs,
+                            n_logged,
+                            tick,
+                            aid,
+                            ax_d,
+                            ay_d,
+                            energy[slot],
+                            food[ay_d, ax_d],
+                            a,
+                            int(agent_count[ay_d, ax_d]) - 1,
+                            int(heading[slot]),
+                            int(mem_x[slot]),
+                            int(mem_y[slot]),
+                            OUTCOME_DIED_AGE,
+                        )
                 death_loss += energy[slot]
                 energy[slot] = 0.0
                 alive[slot] = False
@@ -151,6 +223,7 @@ def _step_aging_and_metabolism_kernel(
         death_age_sum,
         metabolism_burn,
         death_loss,
+        n_logged,
     )
 
 
@@ -197,8 +270,14 @@ def _step_agents_kernel(
     next_agent_id: int,
     rng_states: np.ndarray,
     p: KernelParams,
-) -> tuple[int, int, int, int, int, int, int, int, int, float, float, float, float, float, bool]:
-    """Execute Utility AI decisions sequentially in `order` inside @njit (P1a + P1a+)."""
+    track_mode: int,
+    tracked_ids: np.ndarray,
+    min_tid: int,
+    max_tid: int,
+    dec_bufs: TickDecisionBuffers,
+    n_logged: int,
+) -> tuple[int, int, int, int, int, int, int, int, int, float, float, float, float, float, bool, int]:
+    """Execute Utility AI decisions sequentially in `order` inside @njit (P1a + P1a+ + ENG-07)."""
     cap = alive.shape[0]
     lin_cap = lineage_counts.shape[0]
     births = 0
@@ -224,7 +303,23 @@ def _step_agents_kernel(
         if not alive[slot]:
             continue
 
-        action, move_dir, _, _, _, _, pool_blocked = evaluate_agent_decision_p1a_plus(
+        (
+            raw_action,
+            move_dir,
+            u_forage,
+            u_move,
+            u_repro,
+            u_rest,
+            pool_blocked,
+            score_c0,
+            best_target_score,
+            target_x,
+            target_y,
+            move_reason,
+            v_mem_used,
+            mem_x_used,
+            mem_y_used,
+        ) = evaluate_agent_decision_p1a_plus(
             slot,
             tick,
             width,
@@ -256,11 +351,33 @@ def _step_agents_kernel(
         if pool_blocked:
             pool_full_hit = True
 
-        if not p.metabolism_enabled and action == ACTION_REPRODUCE:
-            action = ACTION_REST
-
         ax = int(x[slot])
         ay = int(y[slot])
+
+        is_tracked = False
+        pre_aid = 0
+        pre_energy = 0.0
+        pre_food_c0 = 0.0
+        pre_others_c0 = 0
+        pre_heading = -1
+        pre_age = 0
+        if track_mode != 0:
+            pre_aid = int(agent_id[slot])
+            if track_mode == 2 or is_id_tracked(pre_aid, tracked_ids, min_tid, max_tid):
+                is_tracked = True
+                pre_energy = energy[slot]
+                pre_food_c0 = food[ay, ax]
+                pre_others_c0 = int(agent_count[ay, ax]) - 1
+                pre_heading = int(heading[slot])
+                pre_age = int(age[slot])
+
+        action = raw_action
+        repro_disabled_fallback = False
+        if not p.metabolism_enabled and action == ACTION_REPRODUCE:
+            action = ACTION_REST
+            repro_disabled_fallback = True
+
+        outcome_code = OUTCOME_REST
 
         if action == ACTION_FORAGE:
             e_max = energy_max_from_gene(genome[slot, GENE_STORAGE], p.e_max_min, p.e_max_span)
@@ -286,6 +403,7 @@ def _step_agents_kernel(
                 assimilation_loss += (1.0 - p.conv_eff) * amt
             last_action[slot] = ACTION_FORAGE
             act_forage += 1
+            outcome_code = OUTCOME_FORAGE
 
         elif action == ACTION_MOVE:
             nx = ax + int(DX_8[move_dir])
@@ -301,6 +419,7 @@ def _step_agents_kernel(
             heading[slot] = np.int8(move_dir)
             last_action[slot] = ACTION_MOVE
             act_move += 1
+            outcome_code = OUTCOME_MOVE
 
         elif action == ACTION_REPRODUCE:
             bx = -1
@@ -378,15 +497,50 @@ def _step_agents_kernel(
                 births += 1
                 last_action[slot] = ACTION_REPRODUCE
                 act_reproduce += 1
+                outcome_code = OUTCOME_REPRODUCE
             else:
                 if n_free == 0:
                     pool_full_hit = True
                 last_action[slot] = ACTION_REST
                 act_rest += 1
+                outcome_code = OUTCOME_REPRO_FALLBACK_REST
 
         else:
             last_action[slot] = ACTION_REST
             act_rest += 1
+            outcome_code = OUTCOME_REPRO_FALLBACK_REST if repro_disabled_fallback else OUTCOME_REST
+
+        if is_tracked:
+            n_logged = record_agent_decision(
+                dec_bufs,
+                n_logged,
+                tick,
+                pre_aid,
+                idx,
+                ax,
+                ay,
+                pre_energy,
+                pre_food_c0,
+                score_c0,
+                u_forage,
+                u_move,
+                u_repro,
+                u_rest,
+                best_target_score,
+                v_mem_used,
+                pre_age,
+                target_x,
+                target_y,
+                mem_x_used,
+                mem_y_used,
+                pre_others_c0,
+                raw_action,
+                outcome_code,
+                move_dir,
+                move_reason,
+                pre_heading,
+                pool_blocked,
+            )
 
     return (
         n_free,
@@ -404,6 +558,7 @@ def _step_agents_kernel(
         move_burn,
         repro_overhead_total,
         pool_full_hit,
+        n_logged,
     )
 
 
@@ -489,8 +644,9 @@ def step(
     *,
     collect_gene_stats: bool = False,
     params: KernelParams | None = None,
+    decision_tracker: DecisionTracker | None = None,
 ) -> TickStats:
-    """Advance WorldState by exactly 1 deterministic tick (P1a + P1a+)."""
+    """Advance WorldState by exactly 1 deterministic tick (P1a + P1a+ + optional ENG-07)."""
     cfg = state.config
     state.tick += 1
 
@@ -529,6 +685,16 @@ def step(
 
     p = params if params is not None else build_kernel_params(cfg)
 
+    # Prepare ENG-07 decision tracker buffers (zero-alloc singletons when disabled)
+    if decision_tracker is not None:
+        track_mode, tracked_ids, min_tid, max_tid, dec_bufs = decision_tracker.prepare_for_tick(state)
+    else:
+        track_mode = TRACK_MODE_OFF
+        tracked_ids = _EMPTY_TRACKED_IDS
+        min_tid = 0
+        max_tid = -1
+        dec_bufs = _EMPTY_DECISION_BUFFERS
+
     # 3. Age, metabolism, starvation, Gompertz mortality (O(N) via alive_by_id!)
     (
         state.n_free,
@@ -539,17 +705,24 @@ def step(
         death_age_sum,
         metabolism_burn,
         death_loss,
+        n_logged,
     ) = _step_aging_and_metabolism_kernel(
+        state.tick,
+        state.agent_id,
         state.alive,
         state.x,
         state.y,
         state.energy,
         state.age,
         state.last_action,
+        state.heading,
+        state.mem_x,
+        state.mem_y,
         state.genome,
         state.lineage_id,
         state.lineage_counts,
         state.active_lineages,
+        state.food,
         state.agent_count,
         state.free_slots,
         state.n_free,
@@ -557,6 +730,11 @@ def step(
         state.n_alive,
         state.rng_states,
         p,
+        track_mode,
+        tracked_ids,
+        min_tid,
+        max_tid,
+        dec_bufs,
     )
 
     # 4. Activation order (O(N) copy from alive_by_id -> optional Fisher-Yates via RNG_ORDER)
@@ -566,7 +744,7 @@ def step(
         if cfg.activation_order == "random" and n_order > 1:
             rng_shuffle_int32(state.rng_states, RNG_ORDER, state.order_buf, n_order)
 
-    # 5. Agent decisions & actions (P1a + P1a+)
+    # 5. Agent decisions & actions (P1a + P1a+ + ENG-07)
     (
         state.n_free,
         state.n_alive,
@@ -583,6 +761,7 @@ def step(
         move_burn,
         repro_overhead,
         pool_full_hit,
+        n_logged,
     ) = _step_agents_kernel(
         state.order_buf,
         n_order,
@@ -624,10 +803,19 @@ def step(
         state.next_agent_id,
         state.rng_states,
         p,
+        track_mode,
+        tracked_ids,
+        min_tid,
+        max_tid,
+        dec_bufs,
+        n_logged,
     )
 
     state._bookkeeping_n_alive = state.n_alive
     state._bookkeeping_next_agent_id = state.next_agent_id
+
+    if decision_tracker is not None:
+        decision_tracker.commit_tick(state, n_logged)
 
     # Record closed ledgers
     state.food_ledger.record_tick(
@@ -699,6 +887,7 @@ def run(
     stop_on_extinction: bool = False,
     *,
     collect_gene_stats: bool = False,
+    decision_tracker: DecisionTracker | None = None,
 ) -> list[TickStats]:
     """Run `ticks` simulation steps and return per-tick statistics."""
     event_engine = EventEngine(state.config.events, state.width, state.height)
@@ -711,6 +900,7 @@ def run(
             chronicle=chronicle,
             collect_gene_stats=collect_gene_stats,
             params=params,
+            decision_tracker=decision_tracker,
         )
         history.append(stats)
         if stop_on_extinction and stats.n_alive == 0:

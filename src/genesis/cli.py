@@ -1,4 +1,4 @@
-"""CLI entry point for Genesis Epoch 1 v0.1b."""
+"""CLI entry point for Genesis Epoch 1 v0.1c."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from pathlib import Path
 
 from genesis.analytics import VALID_TABLE_FORMATS, read_table
 from genesis.config import EventSpec, SimConfig
+from genesis.core.decision_log import VALID_DECISIONS_FORMATS
 from genesis.experiments import (
     execute_single_run,
     run_b1_ablation,
@@ -26,6 +27,57 @@ from genesis.experiments import (
 from genesis.worldgen.preview import render_config_map_preview
 
 
+def _parse_agent_ids(raw: str | None) -> list[int] | None:
+    if raw is None or not raw.strip():
+        return None
+    out: list[int] = []
+    for part in raw.split(","):
+        s = part.strip()
+        if not s:
+            continue
+        try:
+            out.append(int(s))
+        except ValueError as exc:
+            raise ValueError(f"Invalid agent ID {s!r} in --track-agents.") from exc
+    return out
+
+
+def _add_replay_and_tracking_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--record-replay", action="store_true", help="Record compact offline replay into <out>/replay/")
+    p.add_argument("--replay-stride", type=int, default=1, help="Record frame every N ticks (default: 1)")
+    p.add_argument(
+        "--allow-large-replay",
+        action="store_true",
+        help="Override the 4 GB uncompressed replay safety refusal",
+    )
+    p.add_argument("--track-agents", type=str, default=None, help="Comma-separated agent IDs for ENG-07 logging")
+    p.add_argument(
+        "--track-auto",
+        type=str,
+        default=None,
+        help="Auto-select agents for ENG-07: 'none' or 'sample:K' (default with --record-replay: sample:12)",
+    )
+    p.add_argument(
+        "--track-descendants",
+        action="store_true",
+        help="Enroll offspring of tracked agents up to --max-tracked live agents",
+    )
+    p.add_argument(
+        "--max-tracked",
+        type=int,
+        default=64,
+        help="Maximum simultaneously alive tracked agents when --track-descendants is enabled (default: 64)",
+    )
+    p.add_argument("--track-all", action="store_true", help="Track ENG-07 Utility AI decisions for all alive agents")
+    p.add_argument(
+        "--decisions-format",
+        type=str,
+        choices=VALID_DECISIONS_FORMATS,
+        default="bin",
+        help="ENG-07 decision log format: compact binary 'bin' (default) or text 'jsonl'",
+    )
+
+
 def _cmd_run(args: argparse.Namespace) -> None:
     cfg = SimConfig.from_yaml(args.config) if args.config else SimConfig()
     if args.seed is not None:
@@ -40,10 +92,20 @@ def _cmd_run(args: argparse.Namespace) -> None:
         experiment_id=out_dir.name,
         snapshot_ticks=snaps,
         output_format=args.format,
+        record_replay=args.record_replay,
+        replay_stride=args.replay_stride,
+        track_agents=_parse_agent_ids(args.track_agents),
+        track_auto=args.track_auto,
+        track_descendants=args.track_descendants,
+        max_tracked=args.max_tracked,
+        track_all=args.track_all,
+        decisions_format=args.decisions_format,
+        allow_large_replay=args.allow_large_replay,
     )
+    replay_note = " +replay" if args.record_replay else ""
     print(
         f"Done: tick={state.tick}, n_alive={state.n_alive}, "
-        f"food={state.total_food():.1f}, out={out_dir}"
+        f"food={state.total_food():.1f}, out={out_dir}{replay_note}"
     )
 
 
@@ -70,8 +132,33 @@ def _cmd_branch(args: argparse.Namespace) -> None:
         branch_name=args.name,
         parent_snapshot_prefix=args.parent_snapshot,
         output_format=args.format,
+        record_replay=args.record_replay,
+        replay_stride=args.replay_stride,
+        track_agents=_parse_agent_ids(args.track_agents),
+        track_auto=args.track_auto,
+        track_descendants=args.track_descendants,
+        max_tracked=args.max_tracked,
+        track_all=args.track_all,
+        decisions_format=args.decisions_format,
+        allow_large_replay=args.allow_large_replay,
     )
-    print(f"Branch '{args.name}' finished: tick={state.tick}, n_alive={state.n_alive}, out={out_dir}")
+    replay_note = " +replay" if args.record_replay else ""
+    print(
+        f"Branch '{args.name}' finished: tick={state.tick}, "
+        f"n_alive={state.n_alive}, out={out_dir}{replay_note}"
+    )
+
+
+def _cmd_view(args: argparse.Namespace) -> None:
+    from genesis.viewer.server import serve_viewer
+
+    serve_viewer(
+        run_a=args.run_dir,
+        run_b=args.compare,
+        host=args.host,
+        port=args.port,
+        open_browser=not args.no_browser,
+    )
 
 
 def _cmd_map_preview(args: argparse.Namespace) -> None:
@@ -191,7 +278,7 @@ def _cmd_plot(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="genesis", description="Genesis Epoch 1 v0.1b CLI")
+    parser = argparse.ArgumentParser(prog="genesis", description="Genesis Epoch 1 v0.1c CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_run = sub.add_parser("run", help="Execute a single simulation run")
@@ -200,6 +287,7 @@ def main(argv: list[str] | None = None) -> None:
     p_run.add_argument("--ticks", type=int, default=None)
     p_run.add_argument("--snapshot-at", nargs="*", default=[])
     p_run.add_argument("--format", type=str, choices=VALID_TABLE_FORMATS, default="csv")
+    _add_replay_and_tracking_args(p_run)
     p_run.add_argument("--out", type=str, required=True)
     p_run.set_defaults(func=_cmd_run)
 
@@ -212,8 +300,17 @@ def main(argv: list[str] | None = None) -> None:
     p_br.add_argument("--drought-start", type=int, default=401)
     p_br.add_argument("--drought-duration", type=int, default=150)
     p_br.add_argument("--format", type=str, choices=VALID_TABLE_FORMATS, default="csv")
+    _add_replay_and_tracking_args(p_br)
     p_br.add_argument("--out", type=str, required=True)
     p_br.set_defaults(func=_cmd_branch)
+
+    p_view = sub.add_parser("view", help="Launch offline read-only HTML5 Canvas web viewer")
+    p_view.add_argument("run_dir", type=str, help="Run directory containing replay/replay_meta.json")
+    p_view.add_argument("--compare", type=str, default=None, help="Optional second run directory for A/B compare")
+    p_view.add_argument("--host", type=str, default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    p_view.add_argument("--port", type=int, default=0, help="Bind port (default: 0 = auto free port)")
+    p_view.add_argument("--no-browser", action="store_true", help="Do not automatically open web browser")
+    p_view.set_defaults(func=_cmd_view)
 
     p_mp = sub.add_parser("map-preview", help="Render 4/5-panel PNG preview of a worldgen map")
     p_mp.add_argument("--config", type=str, default=None)

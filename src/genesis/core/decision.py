@@ -7,6 +7,13 @@ import math
 import numba as nb
 import numpy as np
 
+from genesis.core.decision_log import (
+    MOVE_REASON_EXPLORE_HEADING,
+    MOVE_REASON_EXPLORE_RANDOM,
+    MOVE_REASON_MEMORY_TARGET,
+    MOVE_REASON_NONE,
+    MOVE_REASON_VISIBLE_TARGET,
+)
 from genesis.core.genetics import (
     GENE_MOBILITY,
     GENE_STORAGE,
@@ -224,10 +231,11 @@ def evaluate_agent_decision_p1a_plus(
     nb_feasible: np.ndarray,
     nb_cost: np.ndarray,
     feasible_dirs: np.ndarray,
-) -> tuple[int, int, float, float, float, float, bool]:
+) -> tuple[int, int, float, float, float, float, bool, float, float, int, int, int, float, int, int]:
     """Compute Utility AI decision for `slot` with P1a+ 8-neighbor precomputation (bitwise-identical to v0.1a.2).
 
-    Returns (action, move_dir, u_forage, u_move, u_repro, u_rest, pool_full_blocked).
+    Returns (action, move_dir, u_forage, u_move, u_repro, u_rest, pool_full_blocked,
+             score_c0, best_target_score, target_x, target_y, move_reason, v_mem, mem_x, mem_y).
     """
     ax = int(x_arr[slot])
     ay = int(y_arr[slot])
@@ -329,6 +337,9 @@ def evaluate_agent_decision_p1a_plus(
     best_target_score = -1e300
     best_target_dir = -1
     best_target_ties = 0
+    best_target_x = -1
+    best_target_y = -1
+    best_target_kind = MOVE_REASON_NONE
 
     for cy in range(y0, y1 + 1):
         dy = cy - ay
@@ -380,10 +391,16 @@ def evaluate_agent_decision_p1a_plus(
                 best_target_score = sc
                 best_target_dir = step_dir
                 best_target_ties = 1
+                best_target_x = cx
+                best_target_y = cy
+                best_target_kind = MOVE_REASON_VISIBLE_TARGET
             elif abs(sc - best_target_score) <= 1e-12:
                 best_target_ties += 1
                 if rng_uniform(rng_states, RNG_AGENTS) < (1.0 / best_target_ties):
                     best_target_dir = step_dir
+                    best_target_x = cx
+                    best_target_y = cy
+                    best_target_kind = MOVE_REASON_VISIBLE_TARGET
 
     # Update memory if a richer cell was seen
     if best_vis_food >= p.f_mem_min and best_vis_food > v_mem:
@@ -431,10 +448,16 @@ def evaluate_agent_decision_p1a_plus(
                     best_target_score = sc_m
                     best_target_dir = step_dir
                     best_target_ties = 1
+                    best_target_x = mx
+                    best_target_y = my
+                    best_target_kind = MOVE_REASON_MEMORY_TARGET
                 elif abs(sc_m - best_target_score) <= 1e-12:
                     best_target_ties += 1
                     if rng_uniform(rng_states, RNG_AGENTS) < (1.0 / best_target_ties):
                         best_target_dir = step_dir
+                        best_target_x = mx
+                        best_target_y = my
+                        best_target_kind = MOVE_REASON_MEMORY_TARGET
 
     # --- 4. Compute 4 action utilities ---
     neg_inf = -1e300
@@ -446,13 +469,20 @@ def evaluate_agent_decision_p1a_plus(
 
     u_move = neg_inf
     chosen_move_dir = -1
+    move_reason = MOVE_REASON_NONE
+    target_x = -1
+    target_y = -1
     if n_feasible > 0:
         if best_target_dir >= 0 and best_target_score > score_c0 + p.margin:
             u_move = p.w_m * best_target_score
             chosen_move_dir = best_target_dir
+            move_reason = best_target_kind
+            target_x = best_target_x
+            target_y = best_target_y
         elif f_c0 < p.f_mem_min:
             cur_h = int(heading_arr[slot])
             cand_dir = -1
+            used_heading = False
             if cur_h >= 0:
                 roll = rng_uniform(rng_states, RNG_AGENTS)
                 if roll < p.p_straight:
@@ -463,6 +493,7 @@ def evaluate_agent_decision_p1a_plus(
                     pref = (cur_h + 7) & 7
                 if nb_feasible[pref]:
                     cand_dir = pref
+                    used_heading = True
             if cand_dir < 0:
                 pick = rng_randint(rng_states, RNG_AGENTS, 0, n_feasible)
                 cand_dir = int(feasible_dirs[pick])
@@ -470,6 +501,9 @@ def evaluate_agent_decision_p1a_plus(
             scost = nb_cost[cand_dir]
             u_move = p.w_m * (p.u_explore_max * (1.0 - e / e_max) - scost / p.e_ref)
             chosen_move_dir = cand_dir
+            move_reason = MOVE_REASON_EXPLORE_HEADING if used_heading else MOVE_REASON_EXPLORE_RANDOM
+            target_x = ax + int(DX_8[cand_dir])
+            target_y = ay + int(DY_8[cand_dir])
 
     u_repro = neg_inf
     pool_full_blocked = False
@@ -504,11 +538,31 @@ def evaluate_agent_decision_p1a_plus(
         best_u = u_rest
         best_action = ACTION_REST
 
-    return best_action, chosen_move_dir, u_forage, u_move, u_repro, u_rest, pool_full_blocked
+    return (
+        best_action,
+        chosen_move_dir,
+        u_forage,
+        u_move,
+        u_repro,
+        u_rest,
+        pool_full_blocked,
+        score_c0,
+        best_target_score,
+        target_x,
+        target_y,
+        move_reason,
+        v_mem,
+        mx,
+        my,
+    )
 
 
 def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | int | str]:
-    """On-demand read-only Utility AI breakdown for inspector without mutating WorldState."""
+    """On-demand read-only Utility AI breakdown on current (post-tick) WorldState without mutating state.
+
+    Note: Evaluates the current post-tick environment and agent state. For true pre-tick Utility AI
+    logging at the exact moment of decision inside the simulation loop, use `DecisionTracker` (ENG-07).
+    """
     if not state.alive[slot]:
         raise ValueError(f"Slot {slot} is not alive.")
     p = build_kernel_params(state.config)
@@ -516,7 +570,23 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
     nb_feasible = np.empty(8, dtype=np.bool_)
     nb_cost = np.empty(8, dtype=np.float64)
     feasible_dirs = np.empty(8, dtype=np.int8)
-    action, move_dir, u_f, u_m, u_r, u_rest, pool_blocked = evaluate_agent_decision_p1a_plus(
+    (
+        action,
+        move_dir,
+        u_f,
+        u_m,
+        u_r,
+        u_rest,
+        pool_blocked,
+        _score_c0,
+        _best_target_score,
+        _target_x,
+        _target_y,
+        _move_reason,
+        _v_mem,
+        _mx,
+        _my,
+    ) = evaluate_agent_decision_p1a_plus(
         slot,
         state.tick,
         state.width,

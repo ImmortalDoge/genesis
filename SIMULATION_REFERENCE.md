@@ -1,14 +1,14 @@
 # Genesis — Единый справочник формул и настроек симуляции (Эпоха 1)
 
-> **Актуальная версия ядра:** `genesis-epoch1-v0.1b` (`schema_version = 1.3`, `semantics_version = 1.0`, дата актуализации: 07.12.2026).  
-> **Назначение файла:** единый источник истины по всем математическим формулам, параметрам по умолчанию, единицам измерения и истории изменений между версиями (`v0.1a` → `v0.1a.1` → `v0.1a.2` → `v0.1b`). Каждая формула сопровождается простым объяснением.  
-> **Связанный код:** [config.py](src/genesis/config.py), [biomes.py](src/genesis/worldgen/biomes.py), [procedural.py](src/genesis/worldgen/procedural.py), [generator.py](src/genesis/worldgen/generator.py), [genetics.py](src/genesis/core/genetics.py), [environment.py](src/genesis/core/environment.py), [decision.py](src/genesis/core/decision.py), [engine.py](src/genesis/core/engine.py), [events.py](src/genesis/events.py).
+> **Актуальная версия ядра:** `genesis-epoch1-v0.1c` (`schema_version = 1.3`, `semantics_version = 1.0`, `replay_format_version = 1.0`, дата актуализации: 11.12.2026).  
+> **Назначение файла:** единый источник истины по всем математическим формулам, параметрам по умолчанию, единицам измерения и истории изменений между версиями (`v0.1a` → `v0.1a.1` → `v0.1a.2` → `v0.1b` → `v0.1c`). Каждая формула сопровождается простым объяснением.  
+> **Связанный код:** [config.py](src/genesis/config.py), [biomes.py](src/genesis/worldgen/biomes.py), [procedural.py](src/genesis/worldgen/procedural.py), [generator.py](src/genesis/worldgen/generator.py), [genetics.py](src/genesis/core/genetics.py), [environment.py](src/genesis/core/environment.py), [decision.py](src/genesis/core/decision.py), [decision_log.py](src/genesis/core/decision_log.py), [engine.py](src/genesis/core/engine.py), [events.py](src/genesis/events.py), [replay.py](src/genesis/replay.py), [server.py](src/genesis/viewer/server.py).
 
 ---
 
 ## 1. История версий параметров (`v0.1a` → `v0.1a.1` → `v0.1a.2` → `v0.1b`)
 
-> **Важно про `v0.1b` (`schema_version = 1.3`, `semantics_version = 1.0`):** биология, генетика, старение Гомперца, Utility AI и порядок обращений к `RNG_AGENTS` **побитово идентичны `v0.1a.2`** (подтверждено `10/10` тестами SHA-256 на 1 000 тиках с активными `drought` и `blight`). В `v0.1b` добавлены: побитово-совместимые оптимизации `P1a + P1a+` (`KernelParams`, `alive_by_id` за $O(N)$, `lineage_counts` за $O(1)$, предвычисление 8 соседей с прежним RNG, `@njit(cache=True)`, полные `.npz`-снапшоты, опциональный `pool_auto_grow`), многослойный процедурный/гибридный `worldgen` с 7-м биомом `6: water` и архетипом `isolated_island`, двухуровневый YAML (`basic`/`advanced`) со строгой проверкой ключей и пространственный климатический сдвиг `climate_shift` (`D-lite` `tpc_moisture`).
+> **Важно про `v0.1b` / `v0.1c` (`schema_version = 1.3`, `semantics_version = 1.0`, `replay_format_version = 1.0`):** биология, генетика, старение Гомперца, Utility AI и порядок обращений к `RNG_AGENTS` **побитово идентичны `v0.1a.2`** (подтверждено `10/10` тестами SHA-256 на 1 000 тиках с активными `drought` и `blight`, как без записи, так и при `replay stride=1 + track_all=True`). В `v0.1b` добавлены: побитово-совместимые оптимизации `P1a + P1a+`, многослойный `worldgen` с `6: water` и `isolated_island`, двухуровневый YAML и `climate_shift` (`D-lite`). В `v0.1c` добавлены: истинное пред-тиковое логирование решений Utility AI (`ENG-07`, `DecisionTracker`, `bin`/`jsonl`), компактный бинарный `replay` (`GNS1/GNR1/GNF1/GND1`) и 100% оффлайн read-only HTML5 Canvas веб-плеер (`genesis view`, включая синхронное A/B сравнение `--compare` и карту разницы `B − A`).
 
 Чтобы было легко сравнивать старые и новые отчёты в `reports/`, все изменения параметров между версиями сведены в одну таблицу:
 

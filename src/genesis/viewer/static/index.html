@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Genesis v0.1c — Offline Web Viewer</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Control Bar -->
+    <header class="topbar">
+      <div class="brand-group">
+        <span class="brand-logo">GENESIS</span>
+        <span class="brand-ver">v0.1c</span>
+        <span id="run-title" class="run-title">Загрузка...</span>
+        <span id="compare-warn-badge" class="badge badge-warn hidden"></span>
+      </div>
+
+      <div class="controls-group">
+        <label class="ctrl-label">
+          Слой карты
+          <select id="sel-map-layer">
+            <option value="biomes" selected>Биомы (7)</option>
+            <option value="food_ratio">Еда (food / K_eff)</option>
+            <option value="food_raw">Еда (абс.)</option>
+            <option value="elevation">Рельеф (elevation)</option>
+            <option value="temperature">Температура (T_eff °C)</option>
+            <option value="moisture">Влажность + реки</option>
+            <option value="climate_mr">Климат (m_r_climate)</option>
+            <option value="climate_dt">Климат (ΔT °C)</option>
+          </select>
+        </label>
+
+        <label class="ctrl-label">
+          Вид
+          <select id="sel-render-mode" title="Режим отрисовки карты (клавиша V)">
+            <option value="vector" selected>Вектор (полигоны)</option>
+            <option value="grid">Сетка (клетки)</option>
+          </select>
+        </label>
+
+        <label class="ctrl-label">
+          Агенты
+          <select id="sel-agent-color">
+            <option value="lineage" selected>Династия (lineage)</option>
+            <option value="energy">Энергия (E / E_max)</option>
+            <option value="vision">Зрение (R_cont)</option>
+            <option value="storage">Запас (E_max)</option>
+            <option value="mobility">Мобильность</option>
+            <option value="action">Действие</option>
+            <option value="age">Возраст</option>
+            <option value="generation">Поколение</option>
+          </select>
+        </label>
+
+        <label class="ctrl-check"><input type="checkbox" id="chk-show-agents" checked> Агенты</label>
+        <label class="ctrl-check"><input type="checkbox" id="chk-relief-shade" checked> Рельеф/глубина</label>
+        <label class="ctrl-check"><input type="checkbox" id="chk-food-overlay"> Еда поверх</label>
+        <label class="ctrl-check"><input type="checkbox" id="chk-event-zones" checked> Зоны шоков</label>
+        <label class="ctrl-check"><input type="checkbox" id="chk-island-mark" checked> Остров</label>
+
+        <div id="compare-controls" class="compare-controls hidden">
+          <button id="btn-toggle-diff" class="btn btn-sm" title="Переключить [A|B] / [A|B|Diff] (D)">+ Diff (D)</button>
+          <select id="sel-diff-metric" class="hidden" title="Метрика карты разницы B - A">
+            <option value="food" selected>Δfood (B − A)</option>
+            <option value="density">Δdensity (B − A)</option>
+            <option value="m_r_climate">Δm_r_climate (B − A)</option>
+          </select>
+        </div>
+
+        <button id="btn-reset-zoom" class="btn btn-sm" title="Сбросить масштаб (R)">Сброс (R)</button>
+      </div>
+    </header>
+
+    <!-- Compare Delta Strip (only in A/B compare mode) -->
+    <section id="delta-strip" class="delta-strip hidden"></section>
+
+    <!-- Main Workspace: Canvases + Right Inspector -->
+    <main class="workspace">
+      <section id="stage-grid" class="stage-grid mode-single">
+        <!-- Panel A -->
+        <div class="canvas-card" id="card-a">
+          <div class="canvas-card-header">
+            <span id="label-a" class="panel-tag">Run A</span>
+            <span id="stats-a" class="panel-stats"></span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="canvas-a"></canvas>
+            <div id="tooltip-a" class="cell-tooltip hidden"></div>
+          </div>
+        </div>
+
+        <!-- Panel B (compare mode) -->
+        <div class="canvas-card hidden" id="card-b">
+          <div class="canvas-card-header">
+            <span id="label-b" class="panel-tag">Run B</span>
+            <span id="stats-b" class="panel-stats"></span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="canvas-b"></canvas>
+            <div id="tooltip-b" class="cell-tooltip hidden"></div>
+          </div>
+        </div>
+
+        <!-- Panel Diff (compare mode + Diff toggle) -->
+        <div class="canvas-card hidden" id="card-diff">
+          <div class="canvas-card-header">
+            <span id="label-diff" class="panel-tag">Diff (B − A)</span>
+            <span id="stats-diff" class="panel-stats"></span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="canvas-diff"></canvas>
+            <div id="tooltip-diff" class="cell-tooltip hidden"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Sidebar: Agent Inspector + Chronicle -->
+      <aside class="sidebar">
+        <div class="sidebar-tabs">
+          <button class="tab-btn active" data-tab="inspector">Инспектор</button>
+          <button class="tab-btn" data-tab="chronicle">Хроника <span id="chronicle-count" class="pill">0</span></button>
+          <button class="tab-btn" data-tab="legend">Легенда</button>
+        </div>
+
+        <div id="tab-inspector" class="tab-panel active">
+          <div class="tracked-picker">
+            <div class="section-title">
+              <span>Отслеживаемые агенты (ENG-07)</span>
+              <span id="tracked-count" class="muted">0</span>
+            </div>
+            <div class="picker-row">
+              <input id="tracked-filter" type="text" placeholder="Поиск по ID / lineage..." autocomplete="off">
+              <select id="sel-tracked-slot" class="hidden" title="Ветка инспектора">
+                <option value="a">Ветка A</option>
+                <option value="b">Ветка B</option>
+              </select>
+            </div>
+            <div id="tracked-list" class="tracked-list"></div>
+          </div>
+
+          <div id="inspector-body" class="inspector-body">
+            <div class="empty-hint">
+              Кликните по любому агенту на карте или выберите агента из списка ENG-07 выше.
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-chronicle" class="tab-panel">
+          <div id="chronicle-list" class="chronicle-list"></div>
+        </div>
+
+        <div id="tab-legend" class="tab-panel">
+          <div id="legend-body" class="legend-body"></div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Bottom Dock: Timeline + Synchronous Mini-Charts -->
+    <footer class="bottom-dock">
+      <div class="timeline-bar">
+        <div class="transport-btns">
+          <button id="btn-home" class="btn btn-icon" title="В начало (Home)">⏮</button>
+          <button id="btn-prev" class="btn btn-icon" title="Кадр назад (←)">◀</button>
+          <button id="btn-play" class="btn btn-primary" title="Пауза / Воспроизведение (Space)">▶ Play</button>
+          <button id="btn-next" class="btn btn-icon" title="Кадр вперёд (→)">▶</button>
+          <button id="btn-end" class="btn btn-icon" title="В конец (End)">⏭</button>
+        </div>
+
+        <div class="scrubber-wrap">
+          <canvas id="scrubber-pins" class="scrubber-pins" height="14"></canvas>
+          <input id="timeline-slider" type="range" min="0" max="0" value="0" step="1">
+        </div>
+
+        <div class="timeline-readout">
+          <span id="tick-readout" class="mono">tick 0</span>
+          <span id="frame-readout" class="muted mono">0/0</span>
+        </div>
+
+        <label class="fps-control">
+          FPS <span id="fps-val" class="mono">15</span>
+          <input id="fps-slider" type="range" min="1" max="60" value="15" step="1">
+        </label>
+      </div>
+
+      <div class="charts-grid">
+        <div class="chart-card">
+          <div class="chart-title">Популяция и династии</div>
+          <canvas id="chart-pop" class="chart-canvas"></canvas>
+        </div>
+        <div class="chart-card">
+          <div class="chart-title">Еда и климат (ΔT °C)</div>
+          <canvas id="chart-food" class="chart-canvas"></canvas>
+        </div>
+        <div class="chart-card">
+          <div class="chart-title">Гены (физ.: R_cont, E_max, mob)</div>
+          <canvas id="chart-genes" class="chart-canvas"></canvas>
+        </div>
+        <div class="chart-card">
+          <div class="chart-title">Доли действий (F / M / R / Rest)</div>
+          <canvas id="chart-actions" class="chart-canvas"></canvas>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <div id="loading-overlay" class="loading-overlay">
+    <div class="loading-box">
+      <div class="spinner"></div>
+      <div id="loading-status">Загрузка реплея Genesis...</div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
