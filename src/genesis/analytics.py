@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import csv
 import importlib.util
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 VALID_TABLE_FORMATS = ("csv", "parquet", "both", "auto")
 
@@ -174,16 +175,30 @@ def read_table(path: str | Path) -> list[dict[str, Any]]:
         return list(csv.DictReader(f))
 
 
-def query_parquet_duckdb(
-    sql: str,
-    params: Sequence[Any] | None = None,
-) -> list[dict[str, Any]]:
-    """Execute a read-only ad-hoc SQL query via DuckDB (TRIAL) and return rows as dicts."""
+@contextmanager
+def duckdb_session() -> Iterator[Any]:
+    """Open a reusable in-memory DuckDB connection to amortize ~8-9 ms connection startup across queries."""
     duckdb = _require_duckdb()
     con = duckdb.connect(database=":memory:")
     try:
+        yield con
+    finally:
+        con.close()
+
+
+def query_parquet_duckdb(
+    sql: str,
+    params: Sequence[Any] | None = None,
+    *,
+    con: Any | None = None,
+) -> list[dict[str, Any]]:
+    """Execute an ad-hoc SQL query via DuckDB (optional genesis[analytics]) and return rows as dicts."""
+    if con is not None:
         rel = con.execute(sql, list(params)) if params is not None else con.execute(sql)
         cols = [desc[0] for desc in (rel.description or [])]
         return [dict(zip(cols, row)) for row in rel.fetchall()]
-    finally:
-        con.close()
+
+    with duckdb_session() as owned_con:
+        rel = owned_con.execute(sql, list(params)) if params is not None else owned_con.execute(sql)
+        cols = [desc[0] for desc in (rel.description or [])]
+        return [dict(zip(cols, row)) for row in rel.fetchall()]
