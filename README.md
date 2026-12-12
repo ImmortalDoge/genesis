@@ -29,6 +29,12 @@ python3 -m venv .venv
 .venv/bin/genesis view runs/demo
 .venv/bin/genesis view runs/demo --compare runs/demo_warming
 
+# Inspect active lab_settings.yaml & installed optional tools (Polars/DuckDB):
+.venv/bin/genesis settings
+
+# Ad-hoc DuckDB SQL over Parquet/CSV archives (requires genesis[analytics]):
+# .venv/bin/genesis query "SELECT COUNT(*) FROM read_parquet('runs/**/runs.parquet')"
+
 .venv/bin/genesis plot runs/demo
 .venv/bin/genesis experiment climate_ab --out runs/climate_ab --n-seeds 10 --format csv
 ```

@@ -1,0 +1,24 @@
+# Genesis Lab & Tool Settings (strictly outside SimConfig and config_hash_sha256).
+# Changing any option here NEVER alters simulation trajectories, PRNG, or config_hash_sha256.
+# Priority: explicit CLI flags > --settings / GENESIS_SETTINGS > configs/lab_settings.yaml > built-in defaults.
+
+tools:
+  # Table persistence format for `run`, `branch`, and `experiment`:
+  #   csv     - default minimal mode (works without optional genesis[analytics])
+  #   auto    - always writes CSV + automatically writes Parquet (zstd) if Polars is installed
+  #   parquet - Parquet (zstd) only (requires `pip install -e ".[analytics]"`)
+  #   both    - both CSV and Parquet (zstd) (requires `pip install -e ".[analytics]"`)
+  table_format: csv
+
+  # Offline replay recording defaults for `run` and `branch` (override via --record-replay / --no-record-replay)
+  record_replay: false
+  replay_stride: 1
+
+  # ENG-07 pre-tick Utility AI decision logging defaults
+  decisions_format: bin      # bin (compact decisions.bin.gz) | jsonl (human-readable decisions.jsonl)
+  track_auto: null           # null (sample:12 when replay enabled) | "none" | "sample:12"
+  track_descendants: false
+  max_tracked: 64
+
+  # Ad-hoc SQL query engine for `genesis query` (and future v0.3 UI analytics tab)
+  sql_engine: duckdb         # duckdb | disabled

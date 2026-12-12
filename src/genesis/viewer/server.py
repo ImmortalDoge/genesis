@@ -16,6 +16,7 @@ from typing import Any
 from genesis import REPLAY_FORMAT_VERSION
 from genesis.analytics import read_table
 from genesis.replay import IncompatibleReplayError
+from genesis.settings import runtime_capabilities
 from genesis.storage import METRICS_COLUMNS
 
 EXPLICIT_MIME_TYPES: dict[str, str] = {
@@ -269,6 +270,15 @@ class _ViewerRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_api(self, path: str, *, head_only: bool) -> None:
         no_store = {"Cache-Control": "no-store"}
+
+        if path == "/api/capabilities":
+            self._send_bytes(
+                json.dumps(runtime_capabilities(), allow_nan=False).encode("utf-8"),
+                content_type="application/json; charset=utf-8",
+                extra_headers=no_store,
+                head_only=head_only,
+            )
+            return
 
         if path == "/api/config":
             runs_info: dict[str, Any] = {}

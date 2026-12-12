@@ -9,6 +9,7 @@ from pathlib import Path
 from genesis.analytics import VALID_TABLE_FORMATS, query_parquet_duckdb, read_table
 from genesis.config import EventSpec, SimConfig
 from genesis.core.decision_log import VALID_DECISIONS_FORMATS
+from genesis.settings import LabSettings, load_lab_settings, runtime_capabilities
 from genesis.experiments import (
     execute_single_run,
     run_b1_ablation,
@@ -42,9 +43,30 @@ def _parse_agent_ids(raw: str | None) -> list[int] | None:
     return out
 
 
+def _add_settings_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--settings",
+        type=str,
+        default=None,
+        help="Path to lab_settings.yaml (default: GENESIS_SETTINGS env or configs/lab_settings.yaml)",
+    )
+
+
+def _resolve_settings(args: argparse.Namespace) -> LabSettings:
+    explicit = getattr(args, "settings", None)
+    if explicit is None:
+        explicit = getattr(args, "global_settings", None)
+    return load_lab_settings(explicit)
+
+
 def _add_replay_and_tracking_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--record-replay", action="store_true", help="Record compact offline replay into <out>/replay/")
-    p.add_argument("--replay-stride", type=int, default=1, help="Record frame every N ticks (default: 1)")
+    p.add_argument(
+        "--record-replay",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Record compact offline replay into <out>/replay/ (overrides lab_settings.yaml)",
+    )
+    p.add_argument("--replay-stride", type=int, default=None, help="Record frame every N ticks (default: 1)")
     p.add_argument(
         "--allow-large-replay",
         action="store_true",
@@ -59,13 +81,14 @@ def _add_replay_and_tracking_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--track-descendants",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help="Enroll offspring of tracked agents up to --max-tracked live agents",
     )
     p.add_argument(
         "--max-tracked",
         type=int,
-        default=64,
+        default=None,
         help="Maximum simultaneously alive tracked agents when --track-descendants is enabled (default: 64)",
     )
     p.add_argument("--track-all", action="store_true", help="Track ENG-07 Utility AI decisions for all alive agents")
@@ -73,12 +96,14 @@ def _add_replay_and_tracking_args(p: argparse.ArgumentParser) -> None:
         "--decisions-format",
         type=str,
         choices=VALID_DECISIONS_FORMATS,
-        default="bin",
+        default=None,
         help="ENG-07 decision log format: compact binary 'bin' (default) or text 'jsonl'",
     )
 
 
 def _cmd_run(args: argparse.Namespace) -> None:
+    lab = _resolve_settings(args)
+    tools = lab.tools
     cfg = SimConfig.from_yaml(args.config) if args.config else SimConfig()
     if args.seed is not None:
         cfg.sim_seed = args.seed
@@ -86,23 +111,36 @@ def _cmd_run(args: argparse.Namespace) -> None:
         cfg.horizon = args.ticks
     snaps = [int(x) for x in args.snapshot_at] if args.snapshot_at else None
     out_dir = Path(args.out)
+
+    output_format = args.format if args.format is not None else tools.table_format
+    record_replay = args.record_replay if args.record_replay is not None else tools.record_replay
+    replay_stride = args.replay_stride if args.replay_stride is not None else tools.replay_stride
+    track_auto = args.track_auto if args.track_auto is not None else tools.track_auto
+    track_descendants = (
+        args.track_descendants if args.track_descendants is not None else tools.track_descendants
+    )
+    max_tracked = args.max_tracked if args.max_tracked is not None else tools.max_tracked
+    decisions_format = (
+        args.decisions_format if args.decisions_format is not None else tools.decisions_format
+    )
+
     state, rows, manifest = execute_single_run(
         cfg,
         run_dir=out_dir,
         experiment_id=out_dir.name,
         snapshot_ticks=snaps,
-        output_format=args.format,
-        record_replay=args.record_replay,
-        replay_stride=args.replay_stride,
+        output_format=output_format,
+        record_replay=record_replay,
+        replay_stride=replay_stride,
         track_agents=_parse_agent_ids(args.track_agents),
-        track_auto=args.track_auto,
-        track_descendants=args.track_descendants,
-        max_tracked=args.max_tracked,
+        track_auto=track_auto,
+        track_descendants=track_descendants,
+        max_tracked=max_tracked,
         track_all=args.track_all,
-        decisions_format=args.decisions_format,
+        decisions_format=decisions_format,
         allow_large_replay=args.allow_large_replay,
     )
-    replay_note = " +replay" if args.record_replay else ""
+    replay_note = " +replay" if record_replay else ""
     print(
         f"Done: tick={state.tick}, n_alive={state.n_alive}, "
         f"food={state.total_food():.1f}, out={out_dir}{replay_note}"
@@ -110,6 +148,8 @@ def _cmd_run(args: argparse.Namespace) -> None:
 
 
 def _cmd_branch(args: argparse.Namespace) -> None:
+    lab = _resolve_settings(args)
+    tools = lab.tools
     cfg = SimConfig.from_yaml(args.config) if args.config else SimConfig()
     if args.ticks is not None:
         cfg.horizon = args.ticks
@@ -125,24 +165,37 @@ def _cmd_branch(args: argparse.Namespace) -> None:
             )
         )
     out_dir = Path(args.out)
+
+    output_format = args.format if args.format is not None else tools.table_format
+    record_replay = args.record_replay if args.record_replay is not None else tools.record_replay
+    replay_stride = args.replay_stride if args.replay_stride is not None else tools.replay_stride
+    track_auto = args.track_auto if args.track_auto is not None else tools.track_auto
+    track_descendants = (
+        args.track_descendants if args.track_descendants is not None else tools.track_descendants
+    )
+    max_tracked = args.max_tracked if args.max_tracked is not None else tools.max_tracked
+    decisions_format = (
+        args.decisions_format if args.decisions_format is not None else tools.decisions_format
+    )
+
     state, _, _ = execute_single_run(
         cfg,
         run_dir=out_dir,
         experiment_id=out_dir.name,
         branch_name=args.name,
         parent_snapshot_prefix=args.parent_snapshot,
-        output_format=args.format,
-        record_replay=args.record_replay,
-        replay_stride=args.replay_stride,
+        output_format=output_format,
+        record_replay=record_replay,
+        replay_stride=replay_stride,
         track_agents=_parse_agent_ids(args.track_agents),
-        track_auto=args.track_auto,
-        track_descendants=args.track_descendants,
-        max_tracked=args.max_tracked,
+        track_auto=track_auto,
+        track_descendants=track_descendants,
+        max_tracked=max_tracked,
         track_all=args.track_all,
-        decisions_format=args.decisions_format,
+        decisions_format=decisions_format,
         allow_large_replay=args.allow_large_replay,
     )
-    replay_note = " +replay" if args.record_replay else ""
+    replay_note = " +replay" if record_replay else ""
     print(
         f"Branch '{args.name}' finished: tick={state.tick}, "
         f"n_alive={state.n_alive}, out={out_dir}{replay_note}"
@@ -195,12 +248,14 @@ def _cmd_benchmark(args: argparse.Namespace) -> None:
 
 
 def _cmd_experiment(args: argparse.Namespace) -> None:
+    lab = _resolve_settings(args)
     out_dir = Path(args.out)
     seeds = list(range(args.seed_start, args.seed_start + args.n_seeds)) if args.n_seeds else None
+    table_fmt = args.format if args.format is not None else lab.tools.table_format
     kw = {
         "cpu_frac": args.max_cpu_frac,
         "max_ram_gb": args.max_ram_gb,
-        "table_format": args.format,
+        "table_format": table_fmt,
     }
     if args.exp == "e1":
         rep = run_e1_calibration(out_dir, seeds=seeds, horizon=args.ticks or 1000, **kw)
@@ -230,6 +285,12 @@ def _cmd_experiment(args: argparse.Namespace) -> None:
 
 
 def _cmd_query(args: argparse.Namespace) -> None:
+    lab = _resolve_settings(args)
+    if lab.tools.sql_engine == "disabled":
+        raise RuntimeError(
+            "SQL queries are disabled by lab_settings.yaml (`tools.sql_engine: disabled`). "
+            "Set `tools.sql_engine: duckdb` to enable `genesis query`."
+        )
     rows = query_parquet_duckdb(args.sql)
     if args.format == "json":
         print(json.dumps(rows, indent=2, ensure_ascii=False, default=str))
@@ -258,6 +319,11 @@ def _cmd_query(args: argparse.Namespace) -> None:
     print(sep)
     for r in rows:
         print(" | ".join(str(r.get(c, "")).ljust(widths[c]) for c in cols))
+
+
+def _cmd_settings(args: argparse.Namespace) -> None:
+    lab = _resolve_settings(args)
+    print(json.dumps(runtime_capabilities(lab), indent=2, ensure_ascii=False))
 
 
 def _cmd_plot(args: argparse.Namespace) -> None:
@@ -310,6 +376,13 @@ def _cmd_plot(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="genesis", description="Genesis Epoch 1 v0.1c CLI")
+    parser.add_argument(
+        "--settings",
+        dest="global_settings",
+        type=str,
+        default=None,
+        help="Path to lab_settings.yaml (default: GENESIS_SETTINGS env or configs/lab_settings.yaml)",
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_run = sub.add_parser("run", help="Execute a single simulation run")
@@ -317,7 +390,8 @@ def main(argv: list[str] | None = None) -> None:
     p_run.add_argument("--seed", type=int, default=None)
     p_run.add_argument("--ticks", type=int, default=None)
     p_run.add_argument("--snapshot-at", nargs="*", default=[])
-    p_run.add_argument("--format", type=str, choices=VALID_TABLE_FORMATS, default="csv")
+    p_run.add_argument("--format", type=str, choices=VALID_TABLE_FORMATS, default=None)
+    _add_settings_arg(p_run)
     _add_replay_and_tracking_args(p_run)
     p_run.add_argument("--out", type=str, required=True)
     p_run.set_defaults(func=_cmd_run)
@@ -330,7 +404,8 @@ def main(argv: list[str] | None = None) -> None:
     p_br.add_argument("--drought", action="store_true")
     p_br.add_argument("--drought-start", type=int, default=401)
     p_br.add_argument("--drought-duration", type=int, default=150)
-    p_br.add_argument("--format", type=str, choices=VALID_TABLE_FORMATS, default="csv")
+    p_br.add_argument("--format", type=str, choices=VALID_TABLE_FORMATS, default=None)
+    _add_settings_arg(p_br)
     _add_replay_and_tracking_args(p_br)
     p_br.add_argument("--out", type=str, required=True)
     p_br.set_defaults(func=_cmd_branch)
@@ -386,7 +461,8 @@ def main(argv: list[str] | None = None) -> None:
     p_exp.add_argument("--ticks", type=int, default=None)
     p_exp.add_argument("--delta-t", type=float, default=6.0)
     p_exp.add_argument("--delta-m", type=float, default=0.0)
-    p_exp.add_argument("--format", type=str, choices=VALID_TABLE_FORMATS, default="csv")
+    p_exp.add_argument("--format", type=str, choices=VALID_TABLE_FORMATS, default=None)
+    _add_settings_arg(p_exp)
     p_exp.add_argument("--max-cpu-frac", type=float, default=0.8)
     p_exp.add_argument("--max-ram-gb", type=float, default=8.0)
     p_exp.set_defaults(func=_cmd_experiment)
@@ -399,7 +475,12 @@ def main(argv: list[str] | None = None) -> None:
     p_query = sub.add_parser("query", help="Run ad-hoc DuckDB SQL query over runs/*.parquet (requires genesis[analytics])")
     p_query.add_argument("sql", type=str, help="SQL query (e.g. SELECT * FROM read_parquet('runs/**/runs.parquet'))")
     p_query.add_argument("--format", type=str, choices=["table", "json", "csv"], default="table")
+    _add_settings_arg(p_query)
     p_query.set_defaults(func=_cmd_query)
+
+    p_set = sub.add_parser("settings", help="Inspect effective lab_settings.yaml and installed tool capabilities")
+    _add_settings_arg(p_set)
+    p_set.set_defaults(func=_cmd_settings)
 
     parsed = parser.parse_args(argv)
     parsed.func(parsed)
