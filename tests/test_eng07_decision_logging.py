@@ -33,7 +33,7 @@ def _place_agent(
     x: int,
     y: int,
     energy: float,
-    genome: tuple[float, float, float, float, float] = (0.5, 0.5, 0.5, 0.5, 0.5),
+    genome: tuple[float, float, float, float, float, float, float] = (0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5),
     *,
     age: int = 10,
     heading: int = 2,
@@ -58,8 +58,11 @@ def _place_agent(
     state.mem_food[slot] = mem_food
     state.mem_tick[slot] = mem_tick
     state.genome[slot] = np.array(genome, dtype=np.float64)
+    state.repro_cooldown[slot] = 0
+    state.temperament[slot] = np.float32(1.0)
     state.lineage_id[slot] = aid
-    state.parent_id[slot] = -1
+    state.parent_a_id[slot] = -1
+    state.parent_b_id[slot] = -1
     state.generation[slot] = 0
     state.birth_tick[slot] = state.tick
     state.birth_x[slot] = x

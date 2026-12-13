@@ -634,9 +634,10 @@ class DecisionTracker:
                 slot = int(state.alive_by_id[idx])
                 if int(state.birth_tick[slot]) != cur_tick:
                     break
-                pid = int(state.parent_id[slot])
+                pid_a = int(state.parent_a_id[slot])
+                pid_b = int(state.parent_b_id[slot])
                 lid = int(state.lineage_id[slot])
-                if pid in self._active_set:
+                if pid_a in self._active_set or pid_b in self._active_set:
                     candidates.append((0, int(state.agent_id[slot]), lid))
                 elif lid in self._tracked_lineages and lin_counts.get(lid, 0) == 0:
                     candidates.append((1, int(state.agent_id[slot]), lid))

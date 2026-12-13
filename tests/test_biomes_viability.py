@@ -28,9 +28,13 @@ def test_biome_viability_and_seasonal_trough():
     m_avg = compute_metabolism(0.5, 0.5, g_cfg)
     m_min = compute_metabolism(0.0, 0.0, g_cfg)
     m_max = compute_metabolism(1.0, 1.0, g_cfg)
-    assert np.isclose(m_avg, 0.3469615242, atol=1e-6)
-    assert np.isclose(m_min, 0.275, atol=1e-6)
-    assert np.isclose(m_max, 0.4368033989, atol=1e-6)
+    # Two-component storage tax (c_s_load=0.0020 at energy_frac=0.6, c_s_cap=0.0002):
+    # m_avg = 0.25 + 0.01 * 3^1.5 + 0.0020 * (0.6*30) + 0.0002 * 30 = 0.3439615242
+    # m_min = 0.25 + 0.01 * 1^1.5 + 0.0020 * (0.6*10) + 0.0002 * 10 = 0.274
+    # m_max = 0.25 + 0.01 * 5^1.5 + 0.0020 * (0.6*50) + 0.0002 * 50 = 0.4318033989
+    assert np.isclose(m_avg, 0.3439615242, atol=1e-6)
+    assert np.isclose(m_min, 0.274, atol=1e-6)
+    assert np.isclose(m_max, 0.4318033989, atol=1e-6)
 
     # B4: true seasonal trough S_trough = max(S_min, 1 - A_season) = 0.25 (v0.1a.1)
     s_trough = compute_s_trough(s_cfg)

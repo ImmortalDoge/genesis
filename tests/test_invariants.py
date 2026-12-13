@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from genesis.config import GeneticsConfig, LifecycleConfig, PopulationConfig, SimConfig
+from genesis.config import GeneticsConfig, PopulationConfig, ReproductionConfig, SimConfig
 from genesis.core.engine import run, step
 from genesis.core.genetics import GENE_STORAGE, energy_max_from_gene
 from genesis.core.state import create_initial_state
@@ -15,7 +15,7 @@ def test_config_validator_repro_overhead_guard():
     with pytest.raises(ValueError, match="Config guard failed"):
         SimConfig(
             genetics=GeneticsConfig(e_max_min=10.0),
-            lifecycle=LifecycleConfig(e_repro_threshold=5.0, e_overhead=5.0),
+            reproduction=ReproductionConfig(e_repro_min=5.0, e_overhead=5.0),
         ).validate()
 
 

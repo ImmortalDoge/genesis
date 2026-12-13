@@ -1,4 +1,4 @@
-"""Explainable Utility AI (unified H_plan=20 scale), local memory, and P1a+ 8-neighbor precomputation."""
+"""Explainable Utility AI v2.0: Geometry G1 (Octile + sqrt(2) + no corner-cutting), P1b single-draw tie-break, SplitMix64."""
 
 from __future__ import annotations
 
@@ -16,21 +16,32 @@ from genesis.core.decision_log import (
 )
 from genesis.core.genetics import (
     GENE_MOBILITY,
+    GENE_REPRO_STRATEGY,
     GENE_STORAGE,
     GENE_VISION,
     energy_max_from_gene,
     harvest_rate_from_gene,
     move_base_from_gene,
+    repro_threshold_from_gene,
     vision_radius_cont,
 )
-from genesis.core.rng import RNG_AGENTS, rng_randint, rng_uniform
+from genesis.core.rng import (
+    PURPOSE_EXPLORE_FALLBACK,
+    PURPOSE_EXPLORE_HEADING,
+    PURPOSE_FIRST_STEP_TIE,
+    PURPOSE_TARGET_TIE_BASE,
+    agent_u64,
+    agent_uniform,
+)
 from genesis.core.state import (
     ACTION_FORAGE,
     ACTION_MOVE,
     ACTION_REPRODUCE,
     ACTION_REST,
+    DIR8_STEP_MULT,
     DX_8,
     DY_8,
+    SQRT2,
     KernelParams,
     WorldState,
     build_kernel_params,
@@ -56,42 +67,168 @@ def _cheb_delta(dx: int, dy: int) -> int:
 
 
 @nb.njit(fastmath=False, parallel=False, cache=True)
-def _first_step_precomputed_legacy_rng(
+def octile_dist_delta(dx: int, dy: int) -> float:
+    """Octile distance for integer offset (dx, dy): (max - min) + sqrt(2) * min."""
+    ax = -dx if dx < 0 else dx
+    ay = -dy if dy < 0 else dy
+    if ax < ay:
+        mn = ax
+        mx = ay
+    else:
+        mn = ay
+        mx = ax
+    return float(mx - mn) + SQRT2 * float(mn)
+
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
+def octile_dist(x1: int, y1: int, x2: int, y2: int) -> float:
+    return octile_dist_delta(x1 - x2, y1 - y2)
+
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
+def is_step_allowed(
+    ax: int,
+    ay: int,
+    d: int,
+    width: int,
+    height: int,
+    passable: np.ndarray,
+    no_corner_cutting: bool,
+) -> bool:
+    """Check bounds, target passability, and G1 no-corner-cutting rule for direction `d`."""
+    nx = ax + int(DX_8[d])
+    ny = ay + int(DY_8[d])
+    if nx < 0 or nx >= width or ny < 0 or ny >= height:
+        return False
+    if not passable[ny, nx]:
+        return False
+    if no_corner_cutting and (d & 1) == 1:
+        if not (passable[ay, nx] or passable[ny, ax]):
+            return False
+    return True
+
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
+def _min_travel_to_target(
     dx: int,
     dy: int,
-    cur_dist: int,
     nb_feasible: np.ndarray,
     nb_cost: np.ndarray,
-    rng_states: np.ndarray,
-    stream: int,
-) -> tuple[int, float]:
-    """Select optimal feasible neighbor using precomputed 8-dir tables with EXACT v0.1a.2 RNG draw order (P1a+)."""
-    best_dir = -1
-    best_dist = cur_dist
-    best_cost = 1e300
-    tie_count = 0
+    dest_step_cost: float,
+    w_dist: float,
+    geometry_octile: bool,
+) -> tuple[bool, float]:
+    """Compute minimum estimated travel cost to offset (dx, dy) with ZERO PRNG draws (P1b)."""
+    if geometry_octile:
+        cur_oct = octile_dist_delta(dx, dy)
+        found = False
+        best_est = 1e300
+        best_geom = 1e300
+        for d in range(8):
+            if not nb_feasible[d]:
+                continue
+            rem_oct = octile_dist_delta(dx - int(DX_8[d]), dy - int(DY_8[d]))
+            if rem_oct >= cur_oct - 1e-9:
+                continue
+            est = nb_cost[d] + w_dist * rem_oct * dest_step_cost
+            geom = DIR8_STEP_MULT[d] + rem_oct
+            if (
+                not found
+                or est < best_est - 1e-12
+                or (abs(est - best_est) <= 1e-12 and geom < best_geom - 1e-12)
+            ):
+                found = True
+                best_est = est
+                best_geom = geom
+        return found, best_est
 
+    # Legacy Chebyshev mode (for TOST compatibility)
+    cur_dist = _cheb_delta(dx, dy)
+    found = False
+    best_nd = cur_dist
+    best_c = 1e300
     for d in range(8):
         if not nb_feasible[d]:
             continue
         nd = _cheb_delta(dx - int(DX_8[d]), dy - int(DY_8[d]))
         if nd >= cur_dist:
             continue
-        cost = nb_cost[d]
-        if nd < best_dist or (nd == best_dist and cost < best_cost - 1e-12):
-            best_dir = d
-            best_dist = nd
-            best_cost = cost
-            tie_count = 1
-        elif nd == best_dist and abs(cost - best_cost) <= 1e-12:
-            tie_count += 1
-            if rng_uniform(rng_states, stream) < (1.0 / tie_count):
-                best_dir = d
-                best_cost = cost
+        c = nb_cost[d]
+        if not found or nd < best_nd or (nd == best_nd and c < best_c - 1e-12):
+            found = True
+            best_nd = nd
+            best_c = c
+    if not found:
+        return False, 0.0
+    return True, best_c + w_dist * float(cur_dist - 1) * dest_step_cost
 
-    if best_dir < 0:
-        return -1, 0.0
-    return best_dir, best_cost
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
+def _pick_first_step_p1b(
+    dx: int,
+    dy: int,
+    nb_feasible: np.ndarray,
+    nb_cost: np.ndarray,
+    dest_step_cost: float,
+    w_dist: float,
+    geometry_octile: bool,
+    sim_seed_u64: np.uint64,
+    u_tick: np.uint64,
+    aid_u64: np.uint64,
+    tied_dirs: np.ndarray,
+) -> int:
+    """Resolve optimal first-step direction ONCE for the winning target via SplitMix64 (P1b)."""
+    n_ties = 0
+    if geometry_octile:
+        cur_oct = octile_dist_delta(dx, dy)
+        best_est = 1e300
+        best_geom = 1e300
+        for d in range(8):
+            if not nb_feasible[d]:
+                continue
+            rem_oct = octile_dist_delta(dx - int(DX_8[d]), dy - int(DY_8[d]))
+            if rem_oct >= cur_oct - 1e-9:
+                continue
+            est = nb_cost[d] + w_dist * rem_oct * dest_step_cost
+            geom = DIR8_STEP_MULT[d] + rem_oct
+            if (
+                n_ties == 0
+                or est < best_est - 1e-12
+                or (abs(est - best_est) <= 1e-12 and geom < best_geom - 1e-12)
+            ):
+                best_est = est
+                best_geom = geom
+                tied_dirs[0] = np.int8(d)
+                n_ties = 1
+            elif abs(est - best_est) <= 1e-12 and abs(geom - best_geom) <= 1e-12:
+                tied_dirs[n_ties] = np.int8(d)
+                n_ties += 1
+    else:
+        cur_dist = _cheb_delta(dx, dy)
+        best_nd = cur_dist
+        best_c = 1e300
+        for d in range(8):
+            if not nb_feasible[d]:
+                continue
+            nd = _cheb_delta(dx - int(DX_8[d]), dy - int(DY_8[d]))
+            if nd >= cur_dist:
+                continue
+            c = nb_cost[d]
+            if n_ties == 0 or nd < best_nd or (nd == best_nd and c < best_c - 1e-12):
+                best_nd = nd
+                best_c = c
+                tied_dirs[0] = np.int8(d)
+                n_ties = 1
+            elif nd == best_nd and abs(c - best_c) <= 1e-12:
+                tied_dirs[n_ties] = np.int8(d)
+                n_ties += 1
+
+    if n_ties == 0:
+        return -1
+    if n_ties == 1:
+        return int(tied_dirs[0])
+    pick = int(agent_u64(sim_seed_u64, u_tick, aid_u64, PURPOSE_FIRST_STEP_TIE) % np.uint64(n_ties))
+    return int(tied_dirs[pick])
 
 
 @nb.njit(fastmath=False, parallel=False, cache=True)
@@ -108,55 +245,68 @@ def first_step_toward(
     move_cost_mult: np.ndarray,
     move_base: float,
     energy: float,
-    rng_states: np.ndarray,
-    stream: int,
-) -> tuple[int, float]:
-    """Select optimal feasible neighbor strictly reducing Chebyshev distance to (tx, ty)."""
-    cur_dist = chebyshev_dist(ax, ay, tx, ty)
-    if cur_dist == 0:
-        return -1, 0.0
+    w_dist: float,
+    geometry_octile: bool,
+    no_corner_cutting: bool,
+    sim_seed_u64: np.uint64,
+    u_tick: np.uint64,
+    aid_u64: np.uint64,
+) -> tuple[int, float, float]:
+    """Standalone helper: select optimal feasible first step toward (tx, ty).
 
-    best_dir = -1
-    best_dist = cur_dist
-    best_cost = 1e300
-    tie_count = 0
+    Returns (chosen_dir, first_step_cost, min_est_travel). Returns (-1, 0.0, 0.0) if unreachable.
+    """
+    dx = tx - ax
+    dy = ty - ay
+    if dx == 0 and dy == 0:
+        return -1, 0.0, 0.0
+
+    nb_feasible = np.empty(8, dtype=np.bool_)
+    nb_cost = np.empty(8, dtype=np.float64)
+    tied_dirs = np.empty(8, dtype=np.int8)
 
     for d in range(8):
-        nx = ax + int(DX_8[d])
-        ny = ay + int(DY_8[d])
-        if nx < 0 or nx >= width or ny < 0 or ny >= height:
-            continue
-        if not passable[ny, nx]:
-            continue
-        if agent_count[ny, nx] >= max_density[ny, nx]:
-            continue
-        cost = move_base * move_cost_mult[ny, nx]
-        if energy < cost:
-            continue
-        nd = chebyshev_dist(nx, ny, tx, ty)
-        if nd >= cur_dist:
-            continue
+        if is_step_allowed(ax, ay, d, width, height, passable, no_corner_cutting):
+            nx = ax + int(DX_8[d])
+            ny = ay + int(DY_8[d])
+            step_mult = DIR8_STEP_MULT[d] if geometry_octile else 1.0
+            c = move_base * move_cost_mult[ny, nx] * step_mult
+            nb_cost[d] = c
+            nb_feasible[d] = agent_count[ny, nx] < max_density[ny, nx] and energy >= c
+        else:
+            nb_feasible[d] = False
+            nb_cost[d] = 1e300
 
-        if nd < best_dist or (nd == best_dist and cost < best_cost - 1e-12):
-            best_dir = d
-            best_dist = nd
-            best_cost = cost
-            tie_count = 1
-        elif nd == best_dist and abs(cost - best_cost) <= 1e-12:
-            tie_count += 1
-            if rng_uniform(rng_states, stream) < (1.0 / tie_count):
-                best_dir = d
-                best_cost = cost
+    dest_step_cost = move_base * move_cost_mult[ty, tx]
+    found, min_travel = _min_travel_to_target(
+        dx, dy, nb_feasible, nb_cost, dest_step_cost, w_dist, geometry_octile
+    )
+    if not found:
+        return -1, 0.0, 0.0
 
-    if best_dir < 0:
-        return -1, 0.0
-    return best_dir, best_cost
+    chosen = _pick_first_step_p1b(
+        dx,
+        dy,
+        nb_feasible,
+        nb_cost,
+        dest_step_cost,
+        w_dist,
+        geometry_octile,
+        sim_seed_u64,
+        u_tick,
+        aid_u64,
+        tied_dirs,
+    )
+    if chosen < 0:
+        return -1, 0.0, 0.0
+    return chosen, nb_cost[chosen], min_travel
 
 
 @nb.njit(fastmath=False, parallel=False, cache=True)
 def unified_cell_score(
     f_val: float,
-    dist: int,
+    d_ticks: int,
+    min_travel: float,
     h_plan: int,
     k_patch: float,
     harvest_rate: float,
@@ -164,24 +314,18 @@ def unified_cell_score(
     e_room: float,
     e_max: float,
     e_ref: float,
-    first_step_cost: float,
-    dest_step_cost: float,
-    w_dist: float,
     count_others: int,
     max_dens: int,
     w_crowd: float,
 ) -> float:
-    """Unified expected net energy gain over H_plan ticks divided by fixed e_ref."""
-    if dist == 0:
-        travel = 0.0
-    else:
-        travel = first_step_cost + w_dist * (dist - 1) * dest_step_cost
+    """Unified expected net energy gain over H_plan ticks divided by fixed e_ref (v2.0)."""
+    travel = 0.0 if d_ticks == 0 else min_travel
 
     e_room_arrival = e_room + travel
     if e_room_arrival > e_max:
         e_room_arrival = e_max
 
-    t_eat = h_plan - dist
+    t_eat = h_plan - d_ticks
     if t_eat <= 0 or f_val <= 0.0 or e_room_arrival <= 0.0:
         gain = 0.0
     else:
@@ -203,7 +347,7 @@ def unified_cell_score(
 
 
 @nb.njit(fastmath=False, parallel=False, cache=True)
-def evaluate_agent_decision_p1a_plus(
+def evaluate_agent_decision_v2(
     slot: int,
     tick: int,
     width: int,
@@ -213,6 +357,7 @@ def evaluate_agent_decision_p1a_plus(
     agent_count: np.ndarray,
     max_density: np.ndarray,
     move_cost_mult: np.ndarray,
+    agent_id_arr: np.ndarray,
     x_arr: np.ndarray,
     y_arr: np.ndarray,
     energy_arr: np.ndarray,
@@ -223,16 +368,18 @@ def evaluate_agent_decision_p1a_plus(
     mem_food_arr: np.ndarray,
     mem_tick_arr: np.ndarray,
     genome_arr: np.ndarray,
+    repro_cooldown_arr: np.ndarray,
+    temperament_arr: np.ndarray,
     n_alive: int,
     cap: int,
-    rng_states: np.ndarray,
     p: KernelParams,
     update_memory: bool,
     nb_feasible: np.ndarray,
     nb_cost: np.ndarray,
     feasible_dirs: np.ndarray,
+    tied_dirs: np.ndarray,
 ) -> tuple[int, int, float, float, float, float, bool, float, float, int, int, int, float, int, int]:
-    """Compute Utility AI decision for `slot` with P1a+ 8-neighbor precomputation (bitwise-identical to v0.1a.2).
+    """Compute Utility AI v2.0 decision for `slot` using G1 geometry, P1b single-draw tie-break, and SplitMix64.
 
     Returns (action, move_dir, u_forage, u_move, u_repro, u_rest, pool_full_blocked,
              score_c0, best_target_score, target_x, target_y, move_reason, v_mem, mem_x, mem_y).
@@ -241,10 +388,13 @@ def evaluate_agent_decision_p1a_plus(
     ay = int(y_arr[slot])
     e = energy_arr[slot]
     age = int(age_arr[slot])
+    aid_u64 = np.uint64(agent_id_arr[slot])
+    u_tick = np.uint64(tick)
 
     g_v = genome_arr[slot, GENE_VISION]
     g_s = genome_arr[slot, GENE_STORAGE]
     g_m = genome_arr[slot, GENE_MOBILITY]
+    g_r = genome_arr[slot, GENE_REPRO_STRATEGY]
 
     r_cont = vision_radius_cont(g_v, p.r_min, p.r_span)
     r_sq = r_cont * r_cont
@@ -256,13 +406,14 @@ def evaluate_agent_decision_p1a_plus(
     move_base = move_base_from_gene(g_m, p.move_base_max, p.move_base_span)
     h_rate = harvest_rate_from_gene(g_m, p.harvest_max, p.harvest_span)
 
-    # Precompute 8 neighbor feasibility & move costs ONCE per agent (P1a+)
+    # Precompute 8 neighbor feasibility & G1 move costs ONCE per agent
     n_feasible = 0
     for d in range(8):
-        nx = ax + int(DX_8[d])
-        ny = ay + int(DY_8[d])
-        if 0 <= nx < width and 0 <= ny < height and passable[ny, nx]:
-            c = move_base * move_cost_mult[ny, nx]
+        if is_step_allowed(ax, ay, d, width, height, passable, p.no_corner_cutting):
+            nx = ax + int(DX_8[d])
+            ny = ay + int(DY_8[d])
+            step_mult = DIR8_STEP_MULT[d] if p.geometry_octile else 1.0
+            c = move_base * move_cost_mult[ny, nx] * step_mult
             nb_cost[d] = c
             if agent_count[ny, nx] < max_density[ny, nx] and e >= c:
                 nb_feasible[d] = True
@@ -295,7 +446,7 @@ def evaluate_agent_decision_p1a_plus(
             mtick = -1
             v_mem = 0.0
 
-    # --- 2. Scan Euclidean circle for memory update & best visible target ---
+    # --- 2. Scan Euclidean circle for memory update & best visible target (P1b: zero PRNG for first_step) ---
     y0 = ay - r_int
     if y0 < 0:
         y0 = 0
@@ -319,6 +470,7 @@ def evaluate_agent_decision_p1a_plus(
     score_c0 = unified_cell_score(
         f_c0,
         0,
+        0.0,
         p.h_plan,
         p.k_patch,
         h_rate,
@@ -326,20 +478,18 @@ def evaluate_agent_decision_p1a_plus(
         e_room,
         e_max,
         p.e_ref,
-        0.0,
-        0.0,
-        p.w_dist,
         count_c0_others,
         int(max_density[ay, ax]),
         p.w_crowd,
     )
 
     best_target_score = -1e300
-    best_target_dir = -1
     best_target_ties = 0
     best_target_x = -1
     best_target_y = -1
     best_target_kind = MOVE_REASON_NONE
+    best_target_dest_cost = 0.0
+    tie_seq = np.uint64(0)
 
     for cy in range(y0, y1 + 1):
         dy = cy - ay
@@ -363,16 +513,17 @@ def evaluate_agent_decision_p1a_plus(
             if agent_count[cy, cx] >= max_density[cy, cx]:
                 continue
 
-            dist = _cheb_delta(dx, dy)
-            step_dir, step_cost = _first_step_precomputed_legacy_rng(
-                dx, dy, dist, nb_feasible, nb_cost, rng_states, RNG_AGENTS
-            )
-            if step_dir < 0:
-                continue
             dest_cost = move_base * move_cost_mult[cy, cx]
+            has_step, min_travel = _min_travel_to_target(
+                dx, dy, nb_feasible, nb_cost, dest_cost, p.w_dist, p.geometry_octile
+            )
+            if not has_step:
+                continue
+            d_ticks = _cheb_delta(dx, dy)
             sc = unified_cell_score(
                 fc,
-                dist,
+                d_ticks,
+                min_travel,
                 p.h_plan,
                 p.k_patch,
                 h_rate,
@@ -380,27 +531,28 @@ def evaluate_agent_decision_p1a_plus(
                 e_room,
                 e_max,
                 p.e_ref,
-                step_cost,
-                dest_cost,
-                p.w_dist,
                 int(agent_count[cy, cx]),
                 int(max_density[cy, cx]),
                 p.w_crowd,
             )
             if sc > best_target_score + 1e-12:
                 best_target_score = sc
-                best_target_dir = step_dir
                 best_target_ties = 1
                 best_target_x = cx
                 best_target_y = cy
                 best_target_kind = MOVE_REASON_VISIBLE_TARGET
+                best_target_dest_cost = dest_cost
             elif abs(sc - best_target_score) <= 1e-12:
                 best_target_ties += 1
-                if rng_uniform(rng_states, RNG_AGENTS) < (1.0 / best_target_ties):
-                    best_target_dir = step_dir
+                u_tie = agent_uniform(
+                    p.sim_seed_u64, u_tick, aid_u64, PURPOSE_TARGET_TIE_BASE + tie_seq
+                )
+                tie_seq += np.uint64(1)
+                if u_tie < (1.0 / best_target_ties):
                     best_target_x = cx
                     best_target_y = cy
                     best_target_kind = MOVE_REASON_VISIBLE_TARGET
+                    best_target_dest_cost = dest_cost
 
     # Update memory if a richer cell was seen
     if best_vis_food >= p.f_mem_min and best_vis_food > v_mem:
@@ -421,15 +573,16 @@ def evaluate_agent_decision_p1a_plus(
         dmx = mx - ax
         dmy = my - ay
         if dmx * dmx + dmy * dmy > r_sq:
-            dist_m = _cheb_delta(dmx, dmy)
-            step_dir, step_cost = _first_step_precomputed_legacy_rng(
-                dmx, dmy, dist_m, nb_feasible, nb_cost, rng_states, RNG_AGENTS
+            dest_cost_m = move_base * move_cost_mult[my, mx]
+            has_step_m, min_travel_m = _min_travel_to_target(
+                dmx, dmy, nb_feasible, nb_cost, dest_cost_m, p.w_dist, p.geometry_octile
             )
-            if step_dir >= 0:
-                dest_cost_m = move_base * move_cost_mult[my, mx]
+            if has_step_m:
+                d_ticks_m = _cheb_delta(dmx, dmy)
                 sc_m = unified_cell_score(
                     v_mem,
-                    dist_m,
+                    d_ticks_m,
+                    min_travel_m,
                     p.h_plan,
                     p.k_patch,
                     h_rate,
@@ -437,29 +590,30 @@ def evaluate_agent_decision_p1a_plus(
                     e_room,
                     e_max,
                     p.e_ref,
-                    step_cost,
-                    dest_cost_m,
-                    p.w_dist,
                     0,
                     int(max_density[my, mx]),
                     p.w_crowd,
                 )
                 if sc_m > best_target_score + 1e-12:
                     best_target_score = sc_m
-                    best_target_dir = step_dir
                     best_target_ties = 1
                     best_target_x = mx
                     best_target_y = my
                     best_target_kind = MOVE_REASON_MEMORY_TARGET
+                    best_target_dest_cost = dest_cost_m
                 elif abs(sc_m - best_target_score) <= 1e-12:
                     best_target_ties += 1
-                    if rng_uniform(rng_states, RNG_AGENTS) < (1.0 / best_target_ties):
-                        best_target_dir = step_dir
+                    u_tie = agent_uniform(
+                        p.sim_seed_u64, u_tick, aid_u64, PURPOSE_TARGET_TIE_BASE + tie_seq
+                    )
+                    tie_seq += np.uint64(1)
+                    if u_tie < (1.0 / best_target_ties):
                         best_target_x = mx
                         best_target_y = my
                         best_target_kind = MOVE_REASON_MEMORY_TARGET
+                        best_target_dest_cost = dest_cost_m
 
-    # --- 4. Compute 4 action utilities ---
+    # --- 4. Compute action utilities ---
     neg_inf = -1e300
 
     if f_c0 > 0.0 and e_room > 0.0:
@@ -473,18 +627,32 @@ def evaluate_agent_decision_p1a_plus(
     target_x = -1
     target_y = -1
     if n_feasible > 0:
-        if best_target_dir >= 0 and best_target_score > score_c0 + p.margin:
-            u_move = p.w_m * best_target_score
-            chosen_move_dir = best_target_dir
-            move_reason = best_target_kind
-            target_x = best_target_x
-            target_y = best_target_y
+        if best_target_x >= 0 and best_target_score > score_c0 + p.margin:
+            # P1b: resolve first-step direction tie-break ONCE for the winning target
+            chosen_move_dir = _pick_first_step_p1b(
+                best_target_x - ax,
+                best_target_y - ay,
+                nb_feasible,
+                nb_cost,
+                best_target_dest_cost,
+                p.w_dist,
+                p.geometry_octile,
+                p.sim_seed_u64,
+                u_tick,
+                aid_u64,
+                tied_dirs,
+            )
+            if chosen_move_dir >= 0:
+                u_move = p.w_m * best_target_score
+                move_reason = best_target_kind
+                target_x = best_target_x
+                target_y = best_target_y
         elif f_c0 < p.f_mem_min:
             cur_h = int(heading_arr[slot])
             cand_dir = -1
             used_heading = False
             if cur_h >= 0:
-                roll = rng_uniform(rng_states, RNG_AGENTS)
+                roll = agent_uniform(p.sim_seed_u64, u_tick, aid_u64, PURPOSE_EXPLORE_HEADING)
                 if roll < p.p_straight:
                     pref = cur_h
                 elif roll < p.p_straight + 0.5 * (1.0 - p.p_straight):
@@ -495,7 +663,10 @@ def evaluate_agent_decision_p1a_plus(
                     cand_dir = pref
                     used_heading = True
             if cand_dir < 0:
-                pick = rng_randint(rng_states, RNG_AGENTS, 0, n_feasible)
+                pick = int(
+                    agent_u64(p.sim_seed_u64, u_tick, aid_u64, PURPOSE_EXPLORE_FALLBACK)
+                    % np.uint64(n_feasible)
+                )
                 cand_dir = int(feasible_dirs[pick])
 
             scost = nb_cost[cand_dir]
@@ -507,21 +678,34 @@ def evaluate_agent_decision_p1a_plus(
 
     u_repro = neg_inf
     pool_full_blocked = False
-    if age >= p.maturity_age and e >= p.e_repro_threshold and e > p.e_overhead:
+    e_repro = repro_threshold_from_gene(
+        g_r,
+        e_max,
+        float(temperament_arr[slot]),
+        p.e_repro_min,
+        p.e_repro_span,
+        p.repro_e_max_cap_frac,
+    )
+    if (
+        age >= p.maturity_age
+        and int(repro_cooldown_arr[slot]) == 0
+        and e >= e_repro
+        and e > p.e_overhead
+    ):
         if n_alive >= cap:
             pool_full_blocked = True
         else:
             has_space = agent_count[ay, ax] < max_density[ay, ax]
             if not has_space:
                 for d in range(8):
-                    nx = ax + int(DX_8[d])
-                    ny = ay + int(DY_8[d])
-                    if 0 <= nx < width and 0 <= ny < height:
-                        if passable[ny, nx] and agent_count[ny, nx] < max_density[ny, nx]:
+                    if is_step_allowed(ax, ay, d, width, height, passable, p.no_corner_cutting):
+                        nx = ax + int(DX_8[d])
+                        ny = ay + int(DY_8[d])
+                        if agent_count[ny, nx] < max_density[ny, nx]:
                             has_space = True
                             break
             if has_space:
-                u_repro = p.w_r * (e - p.e_repro_threshold) / p.e_ref
+                u_repro = p.w_r * (e - e_repro) / p.e_ref
 
     u_rest = p.w_rest * (e / e_max)
 
@@ -558,18 +742,14 @@ def evaluate_agent_decision_p1a_plus(
 
 
 def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | int | str]:
-    """On-demand read-only Utility AI breakdown on current (post-tick) WorldState without mutating state.
-
-    Note: Evaluates the current post-tick environment and agent state. For true pre-tick Utility AI
-    logging at the exact moment of decision inside the simulation loop, use `DecisionTracker` (ENG-07).
-    """
+    """On-demand read-only Utility AI breakdown on current (post-tick) WorldState without mutating state."""
     if not state.alive[slot]:
         raise ValueError(f"Slot {slot} is not alive.")
     p = build_kernel_params(state.config)
-    rng_copy = state.rng_states.copy()
     nb_feasible = np.empty(8, dtype=np.bool_)
     nb_cost = np.empty(8, dtype=np.float64)
     feasible_dirs = np.empty(8, dtype=np.int8)
+    tied_dirs = np.empty(8, dtype=np.int8)
     (
         action,
         move_dir,
@@ -586,7 +766,7 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
         _v_mem,
         _mx,
         _my,
-    ) = evaluate_agent_decision_p1a_plus(
+    ) = evaluate_agent_decision_v2(
         slot,
         state.tick,
         state.width,
@@ -596,6 +776,7 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
         state.agent_count,
         state.max_density,
         state.move_cost_mult,
+        state.agent_id,
         state.x,
         state.y,
         state.energy,
@@ -606,14 +787,16 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
         state.mem_food,
         state.mem_tick,
         state.genome,
+        state.repro_cooldown,
+        state.temperament,
         state.n_alive,
         state.cap,
-        rng_copy,
         p,
         False,
         nb_feasible,
         nb_cost,
         feasible_dirs,
+        tied_dirs,
     )
     names = {
         ACTION_FORAGE: "FORAGE",

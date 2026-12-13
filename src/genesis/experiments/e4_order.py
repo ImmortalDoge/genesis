@@ -9,7 +9,7 @@ import numpy as np
 
 from genesis.config import SimConfig
 from genesis.core.engine import run
-from genesis.core.genetics import GENE_NAMES, GENE_STORAGE, GENE_VISION
+from genesis.core.genetics import GENE_NAMES, GENE_STORAGE, GENE_VISION, NUM_GENES
 from genesis.core.state import create_initial_state
 from genesis.experiments.runner import SeriesRunner
 from genesis.experiments.stats import _summarize_demographics, tost_equivalence
@@ -22,7 +22,7 @@ def _worker_e4(args: tuple[str, int, int, float, float]) -> dict[str, Any]:
     state = create_initial_state(cfg)
     hist = run(state, horizon, stop_on_extinction=True)
     am = state.alive
-    g = state.genome[am] if state.n_alive else np.empty((0, 5))
+    g = state.genome[am] if state.n_alive else np.empty((0, NUM_GENES))
     gc = cfg.genetics
     return {
         "mode": order_mode,

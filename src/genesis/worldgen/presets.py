@@ -45,9 +45,20 @@ class MapData:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
-def _compute_8_components(passable: np.ndarray) -> tuple[np.ndarray, list[tuple[int, int]]]:
-    """Label 8-connected passable components sorted by descending area (1=mainland, 2+=islands)."""
-    structure = np.ones((3, 3), dtype=np.int32)
+def _compute_components_g1(
+    passable: np.ndarray,
+    no_corner_cutting: bool = True,
+) -> tuple[np.ndarray, list[tuple[int, int]]]:
+    """Label passable components sorted by descending area (1=mainland, 2+=islands).
+
+    Under G1 (`no_corner_cutting=True`), diagonal edges exist iff at least one adjacent
+    orthogonal cell is passable, so G1 connected components are mathematically identical
+    to 4-connected components (spec §1.1).
+    """
+    if no_corner_cutting:
+        structure = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.int32)
+    else:
+        structure = np.ones((3, 3), dtype=np.int32)
     raw_labels, n_comp = label(passable, structure=structure)
     if n_comp == 0:
         return np.zeros(passable.shape, dtype=np.int32), []
@@ -60,6 +71,11 @@ def _compute_8_components(passable: np.ndarray) -> tuple[np.ndarray, list[tuple[
         remap[old_idx + 1] = new_id
         comp_sizes.append((new_id, int(counts[old_idx])))
     return remap[raw_labels], comp_sizes
+
+
+def _compute_8_components(passable: np.ndarray) -> tuple[np.ndarray, list[tuple[int, int]]]:
+    """Legacy 8-connected components (equivalent to _compute_components_g1(..., no_corner_cutting=False))."""
+    return _compute_components_g1(passable, no_corner_cutting=False)
 
 
 def _build_two_oases_biomes(width: int, height: int) -> tuple[np.ndarray, list[np.ndarray]]:
@@ -170,8 +186,12 @@ def get_virtual_gradient_biomes(width: int, height: int) -> np.ndarray:
     return biomes
 
 
-def generate_preset_map(map_cfg: MapConfig, r_multiplier: float = 1.0) -> MapData:
-    """Create deterministic MapData from preset specification (bitwise identical to v0.1a.2)."""
+def generate_preset_map(
+    map_cfg: MapConfig,
+    r_multiplier: float = 1.0,
+    no_corner_cutting: bool = True,
+) -> MapData:
+    """Create deterministic MapData from preset specification."""
     w, h = map_cfg.width, map_cfg.height
     if map_cfg.preset == "uniform_control":
         biomes = np.full((h, w), BIOME_PLAINS, dtype=np.uint8)
@@ -192,7 +212,7 @@ def generate_preset_map(map_cfg: MapConfig, r_multiplier: float = 1.0) -> MapDat
     elevation, temperature_base, moisture, river_mask = build_preset_reference_layers(
         map_cfg.preset, biomes
     )
-    comp_id, comp_sizes = _compute_8_components(passable)
+    comp_id, comp_sizes = _compute_components_g1(passable, no_corner_cutting=no_corner_cutting)
     spawn_comp_ids = [
         int(comp_id[int(grp[0, 0]), int(grp[0, 1])]) if grp.shape[0] > 0 else 0
         for grp in spawn_groups

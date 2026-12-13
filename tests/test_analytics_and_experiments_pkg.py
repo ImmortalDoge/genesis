@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from genesis import SCHEMA_VERSION, SEMANTICS_VERSION
 from genesis.analytics import (
     duckdb_session,
     has_duckdb,
@@ -181,8 +182,8 @@ def test_series_runner_and_v01b_study_runners(tmp_path: Path) -> None:
     assert arts == {"csv": "runs.csv"}
     mp = runner.save_manifest({"experiment": "unit", "artifacts": arts})
     meta = json.loads(mp.read_text(encoding="utf-8"))
-    assert meta["semantics_version"] == "1.0"
-    assert meta["schema_version"] == "1.3"
+    assert meta["semantics_version"] == SEMANTICS_VERSION
+    assert meta["schema_version"] == SCHEMA_VERSION
 
     # 3. Smoke test run_climate_ab (2 seeds, short horizon)
     rep_c = run_climate_ab(

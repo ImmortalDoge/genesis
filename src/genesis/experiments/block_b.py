@@ -25,21 +25,21 @@ def _build_ablation_config(variant: str, seed: int, horizon: int = 1050) -> SimC
         cfg.season.amplitude = 0.30
         cfg.season.period = 50
     elif variant == "2_high_cs":
-        cfg.genetics.c_s = 0.003
+        cfg.genetics.c_s_load = 0.004
     elif variant == "3_high_repro_cost":
-        cfg.lifecycle.e_repro_threshold = 10.0
-        cfg.lifecycle.e_overhead = 5.0
+        cfg.reproduction.e_repro_min = 10.0
+        cfg.reproduction.e_overhead = 5.0
     elif variant == "4_wide_emax":
         cfg.genetics.e_max_min = 20.0
         cfg.genetics.e_max_span = 60.0
     elif variant == "5_v01a_like_combo":
         cfg.season.amplitude = 0.30
         cfg.season.period = 50
-        cfg.genetics.c_s = 0.003
+        cfg.genetics.c_s_load = 0.004
         cfg.genetics.e_max_min = 20.0
         cfg.genetics.e_max_span = 60.0
-        cfg.lifecycle.e_repro_threshold = 16.0
-        cfg.lifecycle.e_overhead = 5.0
+        cfg.reproduction.e_repro_min = 16.0
+        cfg.reproduction.e_overhead = 5.0
     else:
         raise ValueError(f"Unknown ablation variant: {variant!r}")
     cfg.validate()

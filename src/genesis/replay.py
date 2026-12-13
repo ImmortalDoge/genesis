@@ -509,7 +509,7 @@ class ReplayRecorder:
             q4 = int(round(min(1.0, max(0.0, float(g[4]))) * 65535.0))
             self._roster_rows[aid] = (
                 int(state.lineage_id[slot]),
-                int(state.parent_id[slot]),
+                int(state.parent_a_id[slot]),
                 int(state.birth_tick[slot]),
                 int(state.generation[slot]),
                 int(state.birth_x[slot]),
@@ -853,15 +853,18 @@ class ReplayRecorder:
                 "harvest_span": float(cfg.genetics.harvest_span),
                 "m0": float(cfg.genetics.m0),
                 "c_v": float(cfg.genetics.c_v),
-                "c_s": float(cfg.genetics.c_s),
+                "c_s_load": float(cfg.genetics.c_s_load),
+                "c_s_cap": float(cfg.genetics.c_s_cap),
+                "c_soc": float(cfg.genetics.c_soc),
                 "rest_discount": float(cfg.genetics.rest_discount),
             },
             "lifecycle": {
                 "maturity_age": int(cfg.lifecycle.maturity_age),
                 "senescence_age": int(cfg.lifecycle.senescence_age),
                 "hard_max_age": int(cfg.lifecycle.hard_max_age),
-                "e_repro_threshold": float(cfg.lifecycle.e_repro_threshold),
-                "e_overhead": float(cfg.lifecycle.e_overhead),
+                "e_repro_min": float(cfg.reproduction.e_repro_min),
+                "e_repro_span": float(cfg.reproduction.e_repro_span),
+                "e_overhead": float(cfg.reproduction.e_overhead),
             },
             "decision": {
                 "h_plan": int(cfg.decision.h_plan),

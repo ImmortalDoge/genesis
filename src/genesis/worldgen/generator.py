@@ -21,7 +21,7 @@ from genesis.worldgen.biomes import (
 )
 from genesis.worldgen.presets import (
     MapData,
-    _compute_8_components,
+    _compute_components_g1,
     generate_preset_map,
 )
 from genesis.worldgen.procedural import build_procedural_layers
@@ -214,15 +214,20 @@ def generate_map(
     map_cfg: MapConfig,
     r_multiplier: float = 1.0,
     initial_count: int = 0,
+    no_corner_cutting: bool = True,
 ) -> MapData:
     """Unified map entry point supporting `preset`, `procedural`, and `hybrid` modes."""
     if map_cfg.mode == "preset":
-        m = generate_preset_map(map_cfg, r_multiplier=r_multiplier)
+        m = generate_preset_map(
+            map_cfg,
+            r_multiplier=r_multiplier,
+            no_corner_cutting=no_corner_cutting,
+        )
         if map_cfg.biome_overrides:
             k_base, r_base, max_density, move_cost_mult, passable = _apply_biome_overrides(
                 m.biome_id, r_multiplier, map_cfg.biome_overrides
             )
-            comp_id, comp_sizes = _compute_8_components(passable)
+            comp_id, comp_sizes = _compute_components_g1(passable, no_corner_cutting=no_corner_cutting)
             m.k_base = k_base
             m.r_base = r_base
             m.max_density = max_density
@@ -267,7 +272,7 @@ def generate_map(
         biomes, r_multiplier, map_cfg.biome_overrides
     )
 
-    comp_id, comp_sizes = _compute_8_components(passable)
+    comp_id, comp_sizes = _compute_components_g1(passable, no_corner_cutting=no_corner_cutting)
     total_cells = w * h
     if not comp_sizes:
         raise MapGenerationError("Generated map has zero passable cells.")

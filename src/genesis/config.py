@@ -39,6 +39,12 @@ VALID_BIOME_NAMES = (
 VALID_BIOME_OVERRIDE_KEYS = frozenset(
     {"k_base", "r_base", "max_density", "move_cost_mult", "passable"}
 )
+VALID_GEOMETRY_MODES = ("octile_sqrt2", "chebyshev_legacy")
+VALID_REPRO_MODES = ("sexual", "asexual")
+VALID_MATE_CHOICE_MODES = ("random", "avoid_close_kin")
+VALID_INBREEDING_EFFECT_MODES = ("recessive_load", "pedigree_ibd", "off")
+VALID_AGING_MODES = ("three_phase", "gompertz_1phase")
+VALID_BIOLOGY_PRESETS = ("v02_full", "v02_sexual_only", "v02_asexual_clean")
 
 
 def _check_unknown_keys(data: dict[str, Any], allowed: set[str] | frozenset[str], ctx: str) -> None:
@@ -225,10 +231,26 @@ class SeasonConfig:
 
 
 @dataclass
+class GeometryConfig:
+    """Movement & connectivity geometry (v0.2 G1 default: Square-8 + sqrt(2) Octile + no corner-cutting)."""
+
+    mode: str = "octile_sqrt2"  # "octile_sqrt2" | "chebyshev_legacy"
+    no_corner_cutting: bool = True
+
+    def validate(self) -> None:
+        if self.mode not in VALID_GEOMETRY_MODES:
+            raise ValueError(
+                f"geometry.mode must be one of {VALID_GEOMETRY_MODES}, got {self.mode!r}."
+            )
+
+
+@dataclass
 class GeneticsConfig:
     m0: float = 0.25
     c_v: float = 0.01
-    c_s: float = 0.0015
+    c_s_load: float = 0.0020
+    c_s_cap: float = 0.0002
+    c_soc: float = 0.005
     conv_eff: float = 1.0
     rest_discount: float = 0.6
     p_mut: float = 0.1
@@ -243,6 +265,16 @@ class GeneticsConfig:
     move_base_span: float = 1.1
     harvest_max: float = 3.2
     harvest_span: float = 1.8
+    # v0.2b: pedigree IBD & 64-bit diploid recessive load (default "off" in v0.2a, flipped to "recessive_load" in v0.2b)
+    inbreeding_effect_mode: str = "off"  # "recessive_load" | "pedigree_ibd" | "off"
+    init_load_freq: float = 0.03
+    mu_del: float = 0.0006
+    h_dom: float = 0.04
+    s_met: float = 0.12
+    s_mort: float = 0.032
+    ibd_kappa_f: float = 0.21
+    ibd_b_lethal: float = 1.10
+    ibd_max_depth: int = 5
 
 
 @dataclass
@@ -252,16 +284,78 @@ class LifecycleConfig:
     hard_max_age: int = 150
     gompertz_b: float = 0.005
     gompertz_gamma: float = 0.08
-    e_repro_threshold: float = 9.0
-    phi_child: float = 0.4
-    e_overhead: float = 3.0
     metabolism_enabled: bool = True
+
+
+@dataclass
+class ReproductionConfig:
+    """Reproduction strategy (r vs K), non-heritable temperament, and mating policy (v0.2)."""
+
+    # Default "asexual" in v0.2a; flipped to "sexual" in v0.2b
+    mode: str = "asexual"  # "sexual" | "asexual"
+    mate_choice: str = "random"  # "random" | "avoid_close_kin"
+    alpha_m: float = 0.50
+    e_overhead: float = 3.0
+    e_repro_min: float = 9.0
+    e_repro_span: float = 18.0
+    repro_e_max_cap_frac: float = 0.85
+    cooldown_max: int = 25
+    phi_min: float = 0.35
+    phi_span: float = 0.20
+    temperament_std: float = 0.06
+    temperament_clip: float = 0.15
+
+
+@dataclass
+class PheromoneConfig:
+    """Spatial pheromone / proto-road layer (v0.2c; default False in v0.2a/b, flipped to True in v0.2c)."""
+
+    enabled: bool = False
+    evap_rate: float = 0.04
+    diff_rate: float = 0.12
+    trail_max: float = 10.0
+    q_forage: float = 0.40
+    q_move: float = 0.15
+    f_trail_min: float = 0.50
+    w_trail: float = 0.012
+    beta_trail: float = 2.0
+    road_discount: float = 0.15
+    k_road: float = 3.0
+
+
+@dataclass
+class AgingConfig:
+    """3-phase aging & experience/grandmother compensator (v0.2c; default gompertz_1phase in v0.2a/b)."""
+
+    mode: str = "gompertz_1phase"  # "three_phase" | "gompertz_1phase"
+    post_repro_age: int = 80
+    juvenile_harvest_floor: float = 0.55
+    elder_harvest_floor: float = 0.70
+    elder_harvest_slope: float = 0.005
+    elder_met_slope: float = 0.003
+    compensator_enabled: bool = True
+
+
+@dataclass
+class KinAltruismConfig:
+    """Kin energy sharing (ACTION_SHARE) governed by Hamilton's rule (v0.2c; default False in v0.2a/b)."""
+
+    enabled: bool = False
+    w_share: float = 2.5
+    r_min: float = 0.125
+    ibd_depth: int = 3
+    theta_need: float = 0.35
+    theta_donor: float = 0.60
+    theta_donor_elder: float = 0.45
+    elder_cost_discount: float = 0.40
+    share_frac: float = 0.35
+    eta_share: float = 0.90
 
 
 @dataclass
 class DecisionConfig:
     h_plan: int = 20
-    k_patch: float = 0.15
+    k_patch: float = 0.0
     e_ref: float = 30.0
     w_f: float = 1.0
     w_m: float = 1.0
@@ -312,6 +406,7 @@ class BasicConfig:
     spawn_mode: str = "multi_focus"  # "multi_focus" | "clustered" | "dispersed"
     initial_population: int = 200
     quick_shock: str = "none"
+    biology_preset: str = "v02_full"  # "v02_full" | "v02_sexual_only" | "v02_asexual_clean"
 
 
 _CLIMATE_PROFILE_PRESETS: dict[str, dict[str, float]] = {
@@ -338,6 +433,10 @@ def compile_basic_config(raw: dict[str, Any]) -> SimConfig:
     if bc.quick_shock not in VALID_QUICK_SHOCKS:
         raise ValueError(
             f"Unknown quick_shock {bc.quick_shock!r}; expected one of {VALID_QUICK_SHOCKS}."
+        )
+    if bc.biology_preset not in VALID_BIOLOGY_PRESETS:
+        raise ValueError(
+            f"Unknown biology_preset {bc.biology_preset!r}; expected one of {VALID_BIOLOGY_PRESETS}."
         )
 
     if isinstance(bc.map_size, int) and not isinstance(bc.map_size, bool):
@@ -437,10 +536,31 @@ def compile_basic_config(raw: dict[str, Any]) -> SimConfig:
             )
         )
 
+    gen_cfg = GeneticsConfig()
+    rep_cfg = ReproductionConfig()
+    phero_cfg = PheromoneConfig()
+    aging_cfg = AgingConfig()
+    kin_cfg = KinAltruismConfig()
+    if bc.biology_preset == "v02_asexual_clean":
+        rep_cfg.mode = "asexual"
+        gen_cfg.inbreeding_effect_mode = "off"
+        phero_cfg.enabled = False
+        aging_cfg.mode = "gompertz_1phase"
+        kin_cfg.enabled = False
+    elif bc.biology_preset == "v02_sexual_only":
+        phero_cfg.enabled = False
+        aging_cfg.mode = "gompertz_1phase"
+        kin_cfg.enabled = False
+
     cfg = SimConfig(
         sim_seed=int(bc.sim_seed),
         horizon=int(bc.horizon),
         map=map_cfg,
+        genetics=gen_cfg,
+        reproduction=rep_cfg,
+        pheromones=phero_cfg,
+        aging=aging_cfg,
+        kin_altruism=kin_cfg,
         population=PopulationConfig(initial_count=int(bc.initial_population)),
         events=events,
     )
@@ -457,17 +577,25 @@ class SimConfig:
     chronicle_window: int = 20
     chronicle_drop_frac: float = 0.30
     tracked_agent_ids: list[int] = field(default_factory=list)
+    geometry: GeometryConfig = field(default_factory=GeometryConfig)
     map: MapConfig = field(default_factory=MapConfig)
     climate: ClimateConfig = field(default_factory=ClimateConfig)
     season: SeasonConfig = field(default_factory=SeasonConfig)
     genetics: GeneticsConfig = field(default_factory=GeneticsConfig)
     lifecycle: LifecycleConfig = field(default_factory=LifecycleConfig)
+    reproduction: ReproductionConfig = field(default_factory=ReproductionConfig)
+    pheromones: PheromoneConfig = field(default_factory=PheromoneConfig)
+    aging: AgingConfig = field(default_factory=AgingConfig)
+    kin_altruism: KinAltruismConfig = field(default_factory=KinAltruismConfig)
     decision: DecisionConfig = field(default_factory=DecisionConfig)
     population: PopulationConfig = field(default_factory=PopulationConfig)
     events: list[EventSpec] = field(default_factory=list)
 
     def validate(self) -> None:
         """Validate all parameter invariants before running any simulation."""
+        if int(self.sim_seed) < 0:
+            raise ValueError(f"sim_seed must be >= 0, got {self.sim_seed!r}.")
+        self.geometry.validate()
         if self.map.width <= 0 or self.map.height <= 0:
             raise ValueError("Map dimensions must be positive.")
         if self.map.mode not in VALID_MAP_MODES:
@@ -502,7 +630,7 @@ class SimConfig:
             raise ValueError("season.epsilon must be > 0.")
 
         g = self.genetics
-        if g.m0 < 0.0 or g.c_v < 0.0 or g.c_s < 0.0:
+        if g.m0 < 0.0 or g.c_v < 0.0 or g.c_s_load < 0.0 or g.c_s_cap < 0.0 or g.c_soc < 0.0:
             raise ValueError("Metabolic constants must be non-negative.")
         if not (0.0 < g.conv_eff <= 1.0):
             raise ValueError("genetics.conv_eff must be in (0, 1].")
@@ -514,23 +642,106 @@ class SimConfig:
             raise ValueError("genetics.sigma_mut must be >= 0.")
         if g.e_max_min <= 0.0 or g.e_max_span < 0.0:
             raise ValueError("Invalid e_max range.")
+        if g.inbreeding_effect_mode not in VALID_INBREEDING_EFFECT_MODES:
+            raise ValueError(
+                f"genetics.inbreeding_effect_mode must be one of {VALID_INBREEDING_EFFECT_MODES}, "
+                f"got {g.inbreeding_effect_mode!r}."
+            )
+        if not (0.0 <= g.init_load_freq <= 1.0):
+            raise ValueError("genetics.init_load_freq must be in [0, 1].")
+        if g.mu_del < 0.0:
+            raise ValueError("genetics.mu_del must be >= 0.")
+        if not (0.0 <= g.h_dom <= 1.0):
+            raise ValueError("genetics.h_dom must be in [0, 1].")
+        if g.s_met < 0.0 or g.s_mort < 0.0 or g.ibd_kappa_f < 0.0 or g.ibd_b_lethal < 0.0:
+            raise ValueError("Inbreeding/load penalty parameters must be >= 0.")
+        if not (1 <= g.ibd_max_depth <= 5):
+            raise ValueError("genetics.ibd_max_depth must be in [1, 5].")
 
         lc = self.lifecycle
         if not (0 <= lc.maturity_age < lc.senescence_age < lc.hard_max_age):
             raise ValueError("Must satisfy 0 <= maturity_age < senescence_age < hard_max_age.")
-        if not (0.0 < lc.e_repro_threshold <= g.e_max_min):
+
+        rep = self.reproduction
+        if rep.mode not in VALID_REPRO_MODES:
+            raise ValueError(f"reproduction.mode must be one of {VALID_REPRO_MODES}, got {rep.mode!r}.")
+        if rep.mate_choice not in VALID_MATE_CHOICE_MODES:
             raise ValueError(
-                f"lifecycle.e_repro_threshold ({lc.e_repro_threshold}) must be in (0, e_max_min={g.e_max_min}]."
+                f"reproduction.mate_choice must be one of {VALID_MATE_CHOICE_MODES}, got {rep.mate_choice!r}."
             )
-        if not (0.0 < lc.phi_child < 1.0):
-            raise ValueError("lifecycle.phi_child must be in (0, 1).")
-        if lc.e_overhead < 0.0:
-            raise ValueError("lifecycle.e_overhead must be >= 0.")
-        if lc.e_repro_threshold <= lc.e_overhead + 1.0:
+        if not (0.0 <= rep.alpha_m <= 1.0):
+            raise ValueError("reproduction.alpha_m must be in [0, 1].")
+        if rep.e_overhead < 0.0:
+            raise ValueError("reproduction.e_overhead must be >= 0.")
+        if rep.e_repro_min <= 0.0 or rep.e_repro_span < 0.0:
+            raise ValueError("reproduction.e_repro_min must be > 0 and e_repro_span >= 0.")
+        if not (0.0 < rep.repro_e_max_cap_frac <= 1.0):
+            raise ValueError("reproduction.repro_e_max_cap_frac must be in (0, 1].")
+        if rep.cooldown_max < 0:
+            raise ValueError("reproduction.cooldown_max must be >= 0.")
+        if rep.phi_min <= 0.0 or rep.phi_span < 0.0 or (rep.phi_min + rep.phi_span) >= 1.0:
+            raise ValueError("reproduction must satisfy 0 < phi_min and phi_min + phi_span < 1.")
+        if rep.temperament_std < 0.0 or not (0.0 <= rep.temperament_clip < 1.0):
+            raise ValueError("reproduction.temperament_std must be >= 0 and temperament_clip in [0, 1).")
+
+        # Strict energy safety guard (§2.2)
+        o_max = (
+            rep.e_overhead
+            if rep.mode == "asexual"
+            else max(rep.alpha_m, 1.0 - rep.alpha_m) * rep.e_overhead
+        )
+        eff_clip = rep.temperament_clip if rep.temperament_std > 0.0 else 0.0
+        min_thresh = min(
+            rep.repro_e_max_cap_frac * g.e_max_min,
+            (1.0 - eff_clip) * rep.e_repro_min,
+        )
+        if min_thresh <= o_max + 1.0:
             raise ValueError(
-                f"Config guard failed: e_repro_threshold ({lc.e_repro_threshold:.2f}) "
-                f"must be > e_overhead + 1.0 ({lc.e_overhead + 1.0:.2f})."
+                f"Config guard failed: min possible E_repro ({min_thresh:.2f}) "
+                f"must be > O_max + 1.0 ({o_max + 1.0:.2f})."
             )
+
+        ag = self.aging
+        if ag.mode not in VALID_AGING_MODES:
+            raise ValueError(f"aging.mode must be one of {VALID_AGING_MODES}, got {ag.mode!r}.")
+        if ag.mode == "three_phase":
+            if not (lc.maturity_age < ag.post_repro_age <= lc.senescence_age < lc.hard_max_age):
+                raise ValueError(
+                    "In three_phase aging mode, must satisfy "
+                    "maturity_age < post_repro_age <= senescence_age < hard_max_age."
+                )
+        if not (0.0 < ag.juvenile_harvest_floor <= 1.0):
+            raise ValueError("aging.juvenile_harvest_floor must be in (0, 1].")
+        if not (0.0 < ag.elder_harvest_floor <= 1.0):
+            raise ValueError("aging.elder_harvest_floor must be in (0, 1].")
+        if ag.elder_harvest_slope < 0.0 or ag.elder_met_slope < 0.0:
+            raise ValueError("aging slopes must be >= 0.")
+
+        ph = self.pheromones
+        if not (0.0 <= ph.evap_rate <= 1.0) or not (0.0 <= ph.diff_rate <= 1.0):
+            raise ValueError("pheromones.evap_rate and diff_rate must be in [0, 1].")
+        if ph.trail_max <= 0.0 or ph.k_road <= 0.0:
+            raise ValueError("pheromones.trail_max and k_road must be > 0.")
+        if ph.q_forage < 0.0 or ph.q_move < 0.0 or ph.f_trail_min < 0.0 or ph.w_trail < 0.0 or ph.beta_trail < 0.0:
+            raise ValueError("pheromones weights and deposits must be >= 0.")
+        if not (0.0 <= ph.road_discount < 1.0):
+            raise ValueError("pheromones.road_discount must be in [0, 1).")
+
+        ka = self.kin_altruism
+        if ka.w_share < 0.0:
+            raise ValueError("kin_altruism.w_share must be >= 0.")
+        if not (0.0 <= ka.r_min <= 1.0):
+            raise ValueError("kin_altruism.r_min must be in [0, 1].")
+        if not (1 <= ka.ibd_depth <= 5):
+            raise ValueError("kin_altruism.ibd_depth must be in [1, 5].")
+        if not (0.0 < ka.theta_need <= 1.0):
+            raise ValueError("kin_altruism.theta_need must be in (0, 1].")
+        if not (0.0 < ka.theta_donor < 1.0) or not (0.0 < ka.theta_donor_elder < 1.0):
+            raise ValueError("kin_altruism donor thresholds must be in (0, 1).")
+        if not (0.0 <= ka.elder_cost_discount <= 1.0):
+            raise ValueError("kin_altruism.elder_cost_discount must be in [0, 1].")
+        if not (0.0 < ka.share_frac <= 1.0) or not (0.0 < ka.eta_share <= 1.0):
+            raise ValueError("kin_altruism.share_frac and eta_share must be in (0, 1].")
 
         dec = self.decision
         if dec.h_plan < 1:
@@ -647,6 +858,10 @@ class SimConfig:
         d.pop("tier", None)
         _check_unknown_keys(d, _dataclass_field_names(cls), "root config")
 
+        geom_raw = d.pop("geometry", {})
+        _check_unknown_keys(geom_raw, _dataclass_field_names(GeometryConfig), "geometry")
+        geom_cfg = GeometryConfig(**geom_raw)
+
         map_raw = d.pop("map", {})
         _check_unknown_keys(map_raw, _dataclass_field_names(MapConfig), "map")
         map_raw = dict(map_raw)
@@ -670,6 +885,22 @@ class SimConfig:
         _check_unknown_keys(lc_raw, _dataclass_field_names(LifecycleConfig), "lifecycle")
         lc_cfg = LifecycleConfig(**lc_raw)
 
+        rep_raw = d.pop("reproduction", {})
+        _check_unknown_keys(rep_raw, _dataclass_field_names(ReproductionConfig), "reproduction")
+        rep_cfg = ReproductionConfig(**rep_raw)
+
+        phero_raw = d.pop("pheromones", {})
+        _check_unknown_keys(phero_raw, _dataclass_field_names(PheromoneConfig), "pheromones")
+        phero_cfg = PheromoneConfig(**phero_raw)
+
+        aging_raw = d.pop("aging", {})
+        _check_unknown_keys(aging_raw, _dataclass_field_names(AgingConfig), "aging")
+        aging_cfg = AgingConfig(**aging_raw)
+
+        kin_raw = d.pop("kin_altruism", {})
+        _check_unknown_keys(kin_raw, _dataclass_field_names(KinAltruismConfig), "kin_altruism")
+        kin_cfg = KinAltruismConfig(**kin_raw)
+
         dec_raw = d.pop("decision", {})
         _check_unknown_keys(dec_raw, _dataclass_field_names(DecisionConfig), "decision")
         dec_cfg = DecisionConfig(**dec_raw)
@@ -689,11 +920,16 @@ class SimConfig:
 
         cfg = cls(
             **d,
+            geometry=geom_cfg,
             map=map_cfg,
             climate=clim_cfg,
             season=season_cfg,
             genetics=gen_cfg,
             lifecycle=lc_cfg,
+            reproduction=rep_cfg,
+            pheromones=phero_cfg,
+            aging=aging_cfg,
+            kin_altruism=kin_cfg,
             decision=dec_cfg,
             population=pop_cfg,
             events=events,
