@@ -307,9 +307,9 @@ class ReproductionConfig:
 
 @dataclass
 class PheromoneConfig:
-    """Spatial pheromone / proto-road layer (v0.2c; default False in v0.2a/b, flipped to True in v0.2c)."""
+    """Spatial pheromone / proto-road layer (v0.2c)."""
 
-    enabled: bool = False
+    enabled: bool = True
     evap_rate: float = 0.04
     diff_rate: float = 0.12
     trail_max: float = 10.0
@@ -324,9 +324,9 @@ class PheromoneConfig:
 
 @dataclass
 class AgingConfig:
-    """3-phase aging & experience/grandmother compensator (v0.2c; default gompertz_1phase in v0.2a/b)."""
+    """3-phase aging & experience/grandmother compensator (v0.2c)."""
 
-    mode: str = "gompertz_1phase"  # "three_phase" | "gompertz_1phase"
+    mode: str = "three_phase"  # "three_phase" | "gompertz_1phase"
     post_repro_age: int = 80
     juvenile_harvest_floor: float = 0.55
     elder_harvest_floor: float = 0.70
@@ -337,9 +337,9 @@ class AgingConfig:
 
 @dataclass
 class KinAltruismConfig:
-    """Kin energy sharing (ACTION_SHARE) governed by Hamilton's rule (v0.2c; default False in v0.2a/b)."""
+    """Kin energy sharing (ACTION_SHARE) governed by Hamilton's rule (v0.2c)."""
 
-    enabled: bool = False
+    enabled: bool = True
     w_share: float = 2.5
     r_min: float = 0.125
     ibd_depth: int = 3

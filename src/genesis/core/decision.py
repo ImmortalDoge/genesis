@@ -17,6 +17,7 @@ from genesis.core.decision_log import (
 from genesis.core.genetics import (
     GENE_MOBILITY,
     GENE_REPRO_STRATEGY,
+    GENE_SOCIALITY,
     GENE_STORAGE,
     GENE_VISION,
     energy_max_from_gene,
@@ -25,10 +26,12 @@ from genesis.core.genetics import (
     repro_threshold_from_gene,
     vision_radius_cont,
 )
+from genesis.core.pedigree import compute_coancestry_njit
 from genesis.core.rng import (
     PURPOSE_EXPLORE_FALLBACK,
     PURPOSE_EXPLORE_HEADING,
     PURPOSE_FIRST_STEP_TIE,
+    PURPOSE_SHARE_TIE,
     PURPOSE_TARGET_TIE_BASE,
     agent_u64,
     agent_uniform,
@@ -38,6 +41,7 @@ from genesis.core.state import (
     ACTION_MOVE,
     ACTION_REPRODUCE,
     ACTION_REST,
+    ACTION_SHARE,
     DIR8_STEP_MULT,
     DX_8,
     DY_8,
@@ -347,6 +351,31 @@ def unified_cell_score(
 
 
 @nb.njit(fastmath=False, parallel=False, cache=True)
+def harvest_mult_from_age(age: int, p: KernelParams) -> float:
+    """3-phase aging harvest efficiency curve (§4.2); returns 1.0 in gompertz_1phase mode."""
+    if not p.aging_three_phase:
+        return 1.0
+    if age < p.maturity_age:
+        if p.maturity_age <= 0:
+            return 1.0
+        return p.juvenile_harvest_floor + (1.0 - p.juvenile_harvest_floor) * (
+            float(age) / float(p.maturity_age)
+        )
+    if age < p.post_repro_age_eff:
+        return 1.0
+    v = 1.0 - p.elder_harvest_slope * float(age - p.post_repro_age_eff)
+    return p.elder_harvest_floor if v < p.elder_harvest_floor else v
+
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
+def road_mult_from_trail(t_val: float, p: KernelParams) -> float:
+    """Proto-road step cost multiplier 1 - road_discount * T / (T + k_road) (§4.1)."""
+    if not p.pheromones_enabled or t_val <= 0.0 or p.road_discount <= 0.0:
+        return 1.0
+    return 1.0 - p.road_discount * (t_val / (t_val + p.k_road))
+
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
 def evaluate_agent_decision_v2(
     slot: int,
     tick: int,
@@ -357,6 +386,14 @@ def evaluate_agent_decision_v2(
     agent_count: np.ndarray,
     max_density: np.ndarray,
     move_cost_mult: np.ndarray,
+    trail: np.ndarray,
+    cell_head: np.ndarray,
+    agent_next: np.ndarray,
+    ped_parent_a: np.ndarray,
+    ped_parent_b: np.ndarray,
+    ped_f: np.ndarray,
+    ibd_nodes: np.ndarray,
+    ibd_phi: np.ndarray,
     agent_id_arr: np.ndarray,
     alive_arr: np.ndarray,
     x_arr: np.ndarray,
@@ -380,11 +417,11 @@ def evaluate_agent_decision_v2(
     nb_cost: np.ndarray,
     feasible_dirs: np.ndarray,
     tied_dirs: np.ndarray,
-) -> tuple[int, int, float, float, float, float, bool, float, float, int, int, int, float, int, int]:
-    """Compute Utility AI v2.0 decision for `slot` using G1 geometry, P1b single-draw tie-break, and SplitMix64.
+) -> tuple[int, int, float, float, float, float, float, int, bool, float, float, int, int, int, float, int, int]:
+    """Compute Utility AI v2.0 decision (5 actions: FORAGE, MOVE, REPRODUCE, SHARE, REST).
 
-    Returns (action, move_dir, u_forage, u_move, u_repro, u_rest, pool_full_blocked,
-             score_c0, best_target_score, target_x, target_y, move_reason, v_mem, mem_x, mem_y).
+    Returns (action, move_dir, u_forage, u_move, u_repro, u_share, u_rest, share_target_slot,
+             pool_full_blocked, score_c0, best_target_score, target_x, target_y, move_reason, v_mem, mem_x, mem_y).
     """
     ax = int(x_arr[slot])
     ay = int(y_arr[slot])
@@ -397,6 +434,7 @@ def evaluate_agent_decision_v2(
     g_s = genome_arr[slot, GENE_STORAGE]
     g_m = genome_arr[slot, GENE_MOBILITY]
     g_r = genome_arr[slot, GENE_REPRO_STRATEGY]
+    g_soc = genome_arr[slot, GENE_SOCIALITY]
 
     r_cont = vision_radius_cont(g_v, p.r_min, p.r_span)
     r_sq = r_cont * r_cont
@@ -406,16 +444,19 @@ def evaluate_agent_decision_v2(
     if e_room < 0.0:
         e_room = 0.0
     move_base = move_base_from_gene(g_m, p.move_base_max, p.move_base_span)
-    h_rate = harvest_rate_from_gene(g_m, p.harvest_max, p.harvest_span)
+    h_rate = harvest_rate_from_gene(g_m, p.harvest_max, p.harvest_span) * harvest_mult_from_age(age, p)
 
-    # Precompute 8 neighbor feasibility & G1 move costs ONCE per agent
+    is_elder_comp = p.aging_three_phase and p.aging_compensator and age >= p.post_repro_age_eff
+    eff_lambda_mem = 0.5 * p.lambda_mem if is_elder_comp else p.lambda_mem
+
+    # Precompute 8 neighbor feasibility & G1 move costs (with proto-road discount) ONCE per agent
     n_feasible = 0
     for d in range(8):
         if is_step_allowed(ax, ay, d, width, height, passable, p.no_corner_cutting):
             nx = ax + int(DX_8[d])
             ny = ay + int(DY_8[d])
             step_mult = DIR8_STEP_MULT[d] if p.geometry_octile else 1.0
-            c = move_base * move_cost_mult[ny, nx] * step_mult
+            c = move_base * move_cost_mult[ny, nx] * step_mult * road_mult_from_trail(trail[ny, nx], p)
             nb_cost[d] = c
             if agent_count[ny, nx] < max_density[ny, nx] and e >= c:
                 nb_feasible[d] = True
@@ -440,7 +481,7 @@ def evaluate_agent_decision_v2(
         dt = tick - mtick
         if dt < 0:
             dt = 0
-        v_mem = mfood * math.exp(-p.lambda_mem * dt)
+        v_mem = mfood * math.exp(-eff_lambda_mem * dt)
         if v_mem < p.f_mem_min or (ax == mx and ay == my and f_c0 < p.f_mem_min):
             mx = -1
             my = -1
@@ -515,7 +556,7 @@ def evaluate_agent_decision_v2(
             if agent_count[cy, cx] >= max_density[cy, cx]:
                 continue
 
-            dest_cost = move_base * move_cost_mult[cy, cx]
+            dest_cost = move_base * move_cost_mult[cy, cx] * road_mult_from_trail(trail[cy, cx], p)
             has_step, min_travel = _min_travel_to_target(
                 dx, dy, nb_feasible, nb_cost, dest_cost, p.w_dist, p.geometry_octile
             )
@@ -537,6 +578,8 @@ def evaluate_agent_decision_v2(
                 int(max_density[cy, cx]),
                 p.w_crowd,
             )
+            if p.pheromones_enabled and fc > 0.0 and trail[cy, cx] > 0.0 and p.w_trail > 0.0:
+                sc += p.w_trail * g_soc * (math.log(1.0 + trail[cy, cx]) / p.log_1_plus_tmax)
             if sc > best_target_score + 1e-12:
                 best_target_score = sc
                 best_target_ties = 1
@@ -575,7 +618,7 @@ def evaluate_agent_decision_v2(
         dmx = mx - ax
         dmy = my - ay
         if dmx * dmx + dmy * dmy > r_sq:
-            dest_cost_m = move_base * move_cost_mult[my, mx]
+            dest_cost_m = move_base * move_cost_mult[my, mx] * road_mult_from_trail(trail[my, mx], p)
             has_step_m, min_travel_m = _min_travel_to_target(
                 dmx, dmy, nb_feasible, nb_cost, dest_cost_m, p.w_dist, p.geometry_octile
             )
@@ -596,6 +639,8 @@ def evaluate_agent_decision_v2(
                     int(max_density[my, mx]),
                     p.w_crowd,
                 )
+                if p.pheromones_enabled and v_mem > 0.0 and trail[my, mx] > 0.0 and p.w_trail > 0.0:
+                    sc_m += p.w_trail * g_soc * (math.log(1.0 + trail[my, mx]) / p.log_1_plus_tmax)
                 if sc_m > best_target_score + 1e-12:
                     best_target_score = sc_m
                     best_target_ties = 1
@@ -653,23 +698,75 @@ def evaluate_agent_decision_v2(
             cur_h = int(heading_arr[slot])
             cand_dir = -1
             used_heading = False
-            if cur_h >= 0:
-                roll = agent_uniform(p.sim_seed_u64, u_tick, aid_u64, PURPOSE_EXPLORE_HEADING)
-                if roll < p.p_straight:
-                    pref = cur_h
-                elif roll < p.p_straight + 0.5 * (1.0 - p.p_straight):
-                    pref = (cur_h + 1) & 7
-                else:
-                    pref = (cur_h + 7) & 7
-                if nb_feasible[pref]:
-                    cand_dir = pref
+            if p.pheromones_enabled:
+                # Trail-biased EXPLORE over feasible neighbors (§4.1)
+                w_arr = np.empty(8, dtype=np.float64)
+                sum_wh = 0.0
+                if cur_h >= 0:
+                    h_left = (cur_h + 7) & 7
+                    h_right = (cur_h + 1) & 7
+                    for i_f in range(n_feasible):
+                        df = int(feasible_dirs[i_f])
+                        if df == cur_h:
+                            wh = p.p_straight
+                        elif df == h_left or df == h_right:
+                            wh = 0.5 * (1.0 - p.p_straight)
+                        else:
+                            wh = 0.0
+                        w_arr[i_f] = wh
+                        sum_wh += wh
+                if sum_wh > 0.0:
                     used_heading = True
-            if cand_dir < 0:
-                pick = int(
-                    agent_u64(p.sim_seed_u64, u_tick, aid_u64, PURPOSE_EXPLORE_FALLBACK)
-                    % np.uint64(n_feasible)
-                )
-                cand_dir = int(feasible_dirs[pick])
+                else:
+                    for i_f in range(n_feasible):
+                        w_arr[i_f] = 1.0
+
+                tot_w = 0.0
+                for i_f in range(n_feasible):
+                    if w_arr[i_f] <= 0.0:
+                        continue
+                    df = int(feasible_dirs[i_f])
+                    t_nb = trail[ay + int(DY_8[df]), ax + int(DX_8[df])]
+                    t_boost = 1.0
+                    if t_nb > 0.0 and p.beta_trail > 0.0:
+                        t_boost += p.beta_trail * g_soc * (math.log(1.0 + t_nb) / p.log_1_plus_tmax)
+                    w_arr[i_f] *= t_boost
+                    tot_w += w_arr[i_f]
+
+                if tot_w > 0.0:
+                    u_draw = agent_uniform(p.sim_seed_u64, u_tick, aid_u64, PURPOSE_EXPLORE_HEADING) * tot_w
+                    acc = 0.0
+                    for i_f in range(n_feasible):
+                        if w_arr[i_f] <= 0.0:
+                            continue
+                        acc += w_arr[i_f]
+                        if u_draw <= acc or i_f == n_feasible - 1:
+                            cand_dir = int(feasible_dirs[i_f])
+                            break
+                if cand_dir < 0:
+                    pick = int(
+                        agent_u64(p.sim_seed_u64, u_tick, aid_u64, PURPOSE_EXPLORE_FALLBACK)
+                        % np.uint64(n_feasible)
+                    )
+                    cand_dir = int(feasible_dirs[pick])
+            else:
+                if cur_h >= 0:
+                    roll = agent_uniform(p.sim_seed_u64, u_tick, aid_u64, PURPOSE_EXPLORE_HEADING)
+                    if roll < p.p_straight:
+                        pref = cur_h
+                    elif roll < p.p_straight + 0.5 * (1.0 - p.p_straight):
+                        pref = (cur_h + 1) & 7
+                    else:
+                        pref = (cur_h + 7) & 7
+                    if nb_feasible[pref]:
+                        cand_dir = pref
+                        used_heading = True
+                if cand_dir < 0:
+                    pick = int(
+                        agent_u64(p.sim_seed_u64, u_tick, aid_u64, PURPOSE_EXPLORE_FALLBACK)
+                        % np.uint64(n_feasible)
+                    )
+                    cand_dir = int(feasible_dirs[pick])
 
             scost = nb_cost[cand_dir]
             u_move = p.w_m * (p.u_explore_max * (1.0 - e / e_max) - scost / p.e_ref)
@@ -740,14 +837,98 @@ def evaluate_agent_decision_v2(
                 if has_space:
                     u_repro = p.w_r * (e - e_repro) / p.e_ref
 
+    # --- 5. ACTION_SHARE (kin altruism via Hamilton's rule r*B > C, §4.3) ---
+    u_share = neg_inf
+    share_target_slot = -1
+    if p.kin_altruism_enabled and g_soc > 0.0 and p.w_share > 0.0:
+        theta_donor = p.theta_donor_elder if is_elder_comp else p.theta_donor
+        if e > theta_donor * e_max:
+            c_self = p.elder_cost_discount if is_elder_comp else 1.0
+            surplus_base = p.share_frac * (e - theta_donor * e_max)
+            self_term = c_self * (1.0 - e / e_max)
+            aid_a = int(agent_id_arr[slot])
+
+            best_u_sh = 0.0
+            n_sh_ties = 0
+            sh_ties = np.empty(64, dtype=np.int32)
+
+            for step_idx in range(-1, 8):
+                if step_idx == -1:
+                    nx = ax
+                    ny = ay
+                else:
+                    if not is_step_allowed(ax, ay, step_idx, width, height, passable, p.no_corner_cutting):
+                        continue
+                    nx = ax + int(DX_8[step_idx])
+                    ny = ay + int(DY_8[step_idx])
+
+                b_slot = int(cell_head[ny * width + nx])
+                while b_slot >= 0:
+                    if b_slot != slot and alive_arr[b_slot]:
+                        # Verify recipient's current live coordinates are still within G1 1-ring
+                        bx_c = int(x_arr[b_slot])
+                        by_c = int(y_arr[b_slot])
+                        sdx = bx_c - ax
+                        sdy = by_c - ay
+                        adj_ok = _cheb_delta(sdx, sdy) <= 1
+                        if adj_ok and p.no_corner_cutting and sdx != 0 and sdy != 0:
+                            if not (passable[ay, bx_c] or passable[by_c, ax]):
+                                adj_ok = False
+                        if adj_ok:
+                            e_b = energy_arr[b_slot]
+                            e_max_b = energy_max_from_gene(
+                                genome_arr[b_slot, GENE_STORAGE], p.e_max_min, p.e_max_span
+                            )
+                            if e_b < p.theta_need * e_max_b:
+                                _, r_ab = compute_coancestry_njit(
+                                    aid_a,
+                                    int(agent_id_arr[b_slot]),
+                                    ped_parent_a,
+                                    ped_parent_b,
+                                    ped_f,
+                                    p.kin_ibd_depth,
+                                    ibd_nodes,
+                                    ibd_phi,
+                                )
+                                if r_ab >= p.kin_r_min:
+                                    max_recv = (e_max_b - e_b) / p.eta_share
+                                    de = surplus_base if surplus_base < max_recv else max_recv
+                                    if de > 0.0:
+                                        b_urg = 1.0 / (0.20 + e_b / e_max_b)
+                                        net_val = r_ab * p.eta_share * b_urg - self_term
+                                        u_cand = p.w_share * g_soc * (de * net_val) / p.e_ref
+                                        if u_cand > 0.0:
+                                            if n_sh_ties == 0 or u_cand > best_u_sh + 1e-12:
+                                                best_u_sh = u_cand
+                                                sh_ties[0] = np.int32(b_slot)
+                                                n_sh_ties = 1
+                                            elif abs(u_cand - best_u_sh) <= 1e-12 and n_sh_ties < 64:
+                                                sh_ties[n_sh_ties] = np.int32(b_slot)
+                                                n_sh_ties += 1
+                    b_slot = int(agent_next[b_slot])
+
+            if n_sh_ties > 0:
+                u_share = best_u_sh
+                if n_sh_ties == 1:
+                    share_target_slot = int(sh_ties[0])
+                else:
+                    pick = int(
+                        agent_u64(p.sim_seed_u64, u_tick, aid_u64, PURPOSE_SHARE_TIE)
+                        % np.uint64(n_sh_ties)
+                    )
+                    share_target_slot = int(sh_ties[pick])
+
     u_rest = p.w_rest * (e / e_max)
 
-    # Strict tie-breaking priority: FORAGE > REPRODUCE > MOVE > REST
+    # Strict tie-breaking priority: FORAGE > REPRODUCE > SHARE > MOVE > REST (§2.3)
     best_action = ACTION_FORAGE
     best_u = u_forage
     if u_repro > best_u:
         best_u = u_repro
         best_action = ACTION_REPRODUCE
+    if u_share > best_u:
+        best_u = u_share
+        best_action = ACTION_SHARE
     if u_move > best_u:
         best_u = u_move
         best_action = ACTION_MOVE
@@ -761,7 +942,9 @@ def evaluate_agent_decision_v2(
         u_forage,
         u_move,
         u_repro,
+        u_share,
         u_rest,
+        share_target_slot,
         pool_full_blocked,
         score_c0,
         best_target_score,
@@ -789,7 +972,9 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
         u_f,
         u_m,
         u_r,
+        u_sh,
         u_rest,
+        sh_slot,
         pool_blocked,
         _score_c0,
         _best_target_score,
@@ -809,6 +994,14 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
         state.agent_count,
         state.max_density,
         state.move_cost_mult,
+        state.trail,
+        state.cell_head,
+        state.agent_next,
+        state.ped_parent_a,
+        state.ped_parent_b,
+        state.ped_f,
+        state.ibd_nodes,
+        state.ibd_phi,
         state.agent_id,
         state.alive,
         state.x,
@@ -837,6 +1030,7 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
         ACTION_FORAGE: "FORAGE",
         ACTION_MOVE: "MOVE",
         ACTION_REPRODUCE: "REPRODUCE",
+        ACTION_SHARE: "SHARE",
         ACTION_REST: "REST",
     }
     return {
@@ -846,6 +1040,8 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
         "u_forage": float(u_f),
         "u_move": float(u_m),
         "u_reproduce": float(u_r),
+        "u_share": float(u_sh),
         "u_rest": float(u_rest),
+        "share_target_id": int(state.agent_id[sh_slot]) if sh_slot >= 0 else -1,
         "pool_full_blocked": bool(pool_blocked),
     }

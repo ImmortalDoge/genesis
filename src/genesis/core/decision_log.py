@@ -17,6 +17,7 @@ from genesis.core.state import (
     ACTION_MOVE,
     ACTION_REPRODUCE,
     ACTION_REST,
+    ACTION_SHARE,
     WorldState,
 )
 
@@ -35,6 +36,7 @@ OUTCOME_DIED_AGE = 5
 OUTCOME_REPRO_FALLBACK_REST = 6
 OUTCOME_DIED_LOAD = 7
 OUTCOME_REPRODUCE_PARTNER = 8
+OUTCOME_SHARE = 9
 
 MOVE_REASON_NONE = 0
 MOVE_REASON_VISIBLE_TARGET = 1
@@ -56,6 +58,7 @@ CHOSEN_ACTION_NAMES: dict[int, str] = {
     ACTION_MOVE: "MOVE",
     ACTION_REPRODUCE: "REPRODUCE",
     ACTION_REST: "REST",
+    ACTION_SHARE: "SHARE",
     ACTION_DEAD: "DEAD",
 }
 CHOSEN_ACTION_NAME_TO_CODE: dict[str, int] = {v: k for k, v in CHOSEN_ACTION_NAMES.items()}
@@ -70,6 +73,7 @@ OUTCOME_NAMES: tuple[str, ...] = (
     "REPRO_FALLBACK_REST",
     "DIED_LOAD",
     "REPRODUCE_PARTNER",
+    "SHARE",
 )
 OUTCOME_NAME_TO_CODE: dict[str, int] = {name: i for i, name in enumerate(OUTCOME_NAMES)}
 

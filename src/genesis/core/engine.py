@@ -8,11 +8,18 @@ import numba as nb
 import numpy as np
 
 from genesis.core.chronicle import Chronicle
-from genesis.core.decision import _cheb_delta, evaluate_agent_decision_v2, is_step_allowed
+from genesis.core.decision import (
+    _cheb_delta,
+    evaluate_agent_decision_v2,
+    harvest_mult_from_age,
+    is_step_allowed,
+)
 from genesis.core.decision_log import (
     _EMPTY_DECISION_BUFFERS,
     _EMPTY_TRACKED_IDS,
+    MOVE_REASON_MEMORY_TARGET,
     MOVE_REASON_NONE,
+    MOVE_REASON_VISIBLE_TARGET,
     OUTCOME_DIED_AGE,
     OUTCOME_DIED_LOAD,
     OUTCOME_DIED_STARVATION,
@@ -22,6 +29,7 @@ from genesis.core.decision_log import (
     OUTCOME_REPRODUCE,
     OUTCOME_REPRODUCE_PARTNER,
     OUTCOME_REST,
+    OUTCOME_SHARE,
     TRACK_MODE_OFF,
     DecisionTracker,
     TickDecisionBuffers,
@@ -29,7 +37,7 @@ from genesis.core.decision_log import (
     record_agent_decision,
     record_terminal_death,
 )
-from genesis.core.environment import step_environment_kernel
+from genesis.core.environment import step_environment_kernel, step_trail_kernel
 from genesis.core.genetics import (
     GENE_MOBILITY,
     GENE_REPRO_STRATEGY,
@@ -72,6 +80,7 @@ from genesis.core.state import (
     ACTION_NONE,
     ACTION_REPRODUCE,
     ACTION_REST,
+    ACTION_SHARE,
     DX_8,
     DY_8,
     KernelParams,
@@ -167,6 +176,9 @@ def _step_aging_and_metabolism_kernel(
                 cost *= 1.0 + p.s_met * load_val
             elif p.inbreeding_mode == 2:
                 cost *= 1.0 + p.ibd_kappa_f * float(inbreeding_f[slot])
+
+            if p.aging_three_phase and a >= p.post_repro_age_eff and p.elder_met_slope > 0.0:
+                cost *= 1.0 + p.elder_met_slope * float(a - p.post_repro_age_eff)
 
             if last_action[slot] == ACTION_REST:
                 cost *= p.rest_discount
@@ -340,6 +352,9 @@ def _step_agents_kernel(
     agent_count: np.ndarray,
     max_density: np.ndarray,
     move_cost_mult: np.ndarray,
+    trail: np.ndarray,
+    cell_head: np.ndarray,
+    agent_next: np.ndarray,
     # Agent SoA
     agent_id: np.ndarray,
     alive: np.ndarray,
@@ -388,20 +403,24 @@ def _step_agents_kernel(
     max_tid: int,
     dec_bufs: TickDecisionBuffers,
     n_logged: int,
-) -> tuple[int, int, int, int, int, int, int, int, int, float, float, float, float, float, bool, int]:
-    """Execute Utility AI v2.0 decisions sequentially in `order` inside @njit (G1 + P1b + SplitMix64 + Sexual + IBD)."""
+) -> tuple[int, int, int, int, int, int, int, int, int, int, int, float, float, float, float, float, float, float, bool, int]:
+    """Execute Utility AI v2.0 decisions sequentially in `order` inside @njit (5 actions, G1, P1b, IBD, Trail, Share)."""
     cap = alive.shape[0]
     lin_cap = lineage_counts.shape[0]
     births = 0
     act_forage = 0
     act_move = 0
     act_reproduce = 0
+    act_share = 0
     act_rest = 0
+    share_events = 0
     harvested_food = 0.0
     harvested_energy = 0.0
     assimilation_loss = 0.0
     move_burn = 0.0
     repro_overhead_total = 0.0
+    share_energy_total = 0.0
+    share_loss_total = 0.0
     pool_full_hit = False
     u_tick = np.uint64(tick)
 
@@ -465,7 +484,9 @@ def _step_agents_kernel(
             u_forage,
             u_move,
             u_repro,
+            u_share,
             u_rest,
+            share_target_slot,
             pool_blocked,
             score_c0,
             best_target_score,
@@ -485,6 +506,14 @@ def _step_agents_kernel(
             agent_count,
             max_density,
             move_cost_mult,
+            trail,
+            cell_head,
+            agent_next,
+            ped_parent_a,
+            ped_parent_b,
+            ped_f,
+            ibd_nodes,
+            ibd_phi,
             agent_id,
             alive,
             x,
@@ -550,7 +579,7 @@ def _step_agents_kernel(
 
         if action == ACTION_FORAGE:
             e_max = energy_max_from_gene(genome[slot, GENE_STORAGE], p.e_max_min, p.e_max_span)
-            h_rate = harvest_rate_from_gene(genome[slot, GENE_MOBILITY], p.harvest_max, p.harvest_span)
+            h_rate = harvest_rate_from_gene(genome[slot, GENE_MOBILITY], p.harvest_max, p.harvest_span) * harvest_mult_from_age(int(age[slot]), p)
             room_food = (e_max - energy[slot]) / p.conv_eff
             if room_food < 0.0:
                 room_food = 0.0
@@ -570,6 +599,10 @@ def _step_agents_kernel(
                 harvested_food += amt
                 harvested_energy += gain
                 assimilation_loss += (1.0 - p.conv_eff) * amt
+                if p.pheromones_enabled and amt >= p.f_trail_min and p.q_forage > 0.0:
+                    dep_mult = 1.25 if (p.aging_three_phase and p.aging_compensator and int(age[slot]) >= p.post_repro_age_eff) else 1.0
+                    nt = trail[ay, ax] + p.q_forage * dep_mult
+                    trail[ay, ax] = p.trail_max if nt > p.trail_max else nt
             last_action[slot] = ACTION_FORAGE
             act_forage += 1
             outcome_code = OUTCOME_FORAGE
@@ -586,9 +619,38 @@ def _step_agents_kernel(
             x[slot] = np.int16(nx)
             y[slot] = np.int16(ny)
             heading[slot] = np.int8(move_dir)
+            if p.pheromones_enabled and p.q_move > 0.0:
+                rich_vis = move_reason == MOVE_REASON_VISIBLE_TARGET and target_x >= 0 and food[target_y, target_x] >= p.f_trail_min
+                rich_mem = move_reason == MOVE_REASON_MEMORY_TARGET and v_mem_used >= p.f_trail_min
+                if rich_vis or rich_mem:
+                    dep_mult = 1.25 if (p.aging_three_phase and p.aging_compensator and int(age[slot]) >= p.post_repro_age_eff) else 1.0
+                    nt = trail[ny, nx] + p.q_move * dep_mult
+                    trail[ny, nx] = p.trail_max if nt > p.trail_max else nt
             last_action[slot] = ACTION_MOVE
             act_move += 1
             outcome_code = OUTCOME_MOVE
+
+        elif action == ACTION_SHARE:
+            if share_target_slot >= 0 and alive[share_target_slot]:
+                e_max_a = energy_max_from_gene(genome[slot, GENE_STORAGE], p.e_max_min, p.e_max_span)
+                e_max_b = energy_max_from_gene(genome[share_target_slot, GENE_STORAGE], p.e_max_min, p.e_max_span)
+                is_eld_c = p.aging_three_phase and p.aging_compensator and int(age[slot]) >= p.post_repro_age_eff
+                theta_d = p.theta_donor_elder if is_eld_c else p.theta_donor
+                surplus = p.share_frac * (energy[slot] - theta_d * e_max_a)
+                max_recv = (e_max_b - energy[share_target_slot]) / p.eta_share
+                de = surplus if surplus < max_recv else max_recv
+                if de > 0.0:
+                    energy[slot] -= de
+                    recv = p.eta_share * de
+                    energy[share_target_slot] += recv
+                    if energy[share_target_slot] > e_max_b:
+                        energy[share_target_slot] = e_max_b
+                    share_loss_total += de - recv
+                    share_energy_total += de
+                    share_events += 1
+            last_action[slot] = ACTION_SHARE
+            act_share += 1
+            outcome_code = OUTCOME_SHARE
 
         elif action == ACTION_REPRODUCE:
             bx = -1
@@ -901,15 +963,36 @@ def _step_agents_kernel(
         act_forage,
         act_move,
         act_reproduce,
+        act_share,
         act_rest,
+        share_events,
         harvested_food,
         harvested_energy,
         assimilation_loss,
         move_burn,
         repro_overhead_total,
+        share_energy_total,
+        share_loss_total,
         pool_full_hit,
         n_logged,
     )
+
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
+def _trail_summary_kernel(trail: np.ndarray, passable: np.ndarray) -> tuple[float, float]:
+    h, w = trail.shape
+    tot = 0.0
+    cnt = 0
+    mx = 0.0
+    for y in range(h):
+        for x in range(w):
+            if passable[y, x]:
+                v = trail[y, x]
+                tot += v
+                cnt += 1
+                if v > mx:
+                    mx = v
+    return (tot / float(cnt)) if cnt > 0 else 0.0, mx
 
 
 @nb.njit(fastmath=False, parallel=False, cache=True)
@@ -1053,7 +1136,7 @@ def step(
         event_engine = EventEngine(cfg.events, state.width, state.height)
     m_r_map, m_k_map, shock_loss, mean_delta_t, started_ev, ended_ev = event_engine.apply_for_tick(state)
 
-    # 2. Environment regeneration & cap_clip_loss
+    # 2. Environment regeneration & cap_clip_loss (+ conservative G1 trail diffusion & evap)
     regen_total, cap_clip_loss = step_environment_kernel(
         state.food,
         state.k_base,
@@ -1069,6 +1152,16 @@ def step(
         cfg.season.s_min,
         cfg.season.epsilon,
     )
+    if cfg.pheromones.enabled:
+        step_trail_kernel(
+            state.trail,
+            state.trail_tmp,
+            state.passable,
+            cfg.pheromones.evap_rate,
+            cfg.pheromones.diff_rate,
+            cfg.pheromones.trail_max,
+            cfg.geometry.no_corner_cutting,
+        )
 
     p = params if params is not None else build_kernel_params(cfg)
 
@@ -1179,7 +1272,7 @@ def step(
     else:
         mate_pairs = 0
 
-    # 5. Agent decisions & actions (G1 + P1b + SplitMix64 + Sexual/IBD + ENG-07)
+    # 5. Agent decisions & actions (5 actions, G1, P1b, SplitMix64, Sexual/IBD, Trail, Share, ENG-07)
     (
         state.n_free,
         state.n_alive,
@@ -1189,12 +1282,16 @@ def step(
         act_forage,
         act_move,
         act_reproduce,
+        act_share,
         act_rest,
+        share_events,
         harvested_food,
         harvested_energy,
         assimilation_loss,
         move_burn,
         repro_overhead,
+        share_energy_total,
+        share_loss,
         pool_full_hit,
         n_logged,
     ) = _step_agents_kernel(
@@ -1210,6 +1307,9 @@ def step(
         state.agent_count,
         state.max_density,
         state.move_cost_mult,
+        state.trail,
+        state.cell_head,
+        state.agent_next,
         state.agent_id,
         state.alive,
         state.x,
@@ -1280,10 +1380,16 @@ def step(
         move_burn=move_burn,
         repro_overhead=repro_overhead,
         death_loss=death_loss,
+        share_loss=share_loss,
     )
 
     # 6–7. Single-pass @njit Stats & O(1) Chronicle
     total_food = _sum_2d_kernel(state.food)
+    mean_trail, max_trail = (
+        _trail_summary_kernel(state.trail, state.passable)
+        if cfg.pheromones.enabled
+        else (0.0, 0.0)
+    )
     g_means_arr = np.empty(NUM_GENES, dtype=np.float64)
     g_stds_arr = np.empty(NUM_GENES, dtype=np.float64)
     (
@@ -1321,7 +1427,11 @@ def step(
         act_forage=act_forage,
         act_move=act_move,
         act_reproduce=act_reproduce,
+        act_share=act_share,
         act_rest=act_rest,
+        share_events=share_events,
+        share_energy_total=share_energy_total,
+        share_loss=share_loss,
         total_food=total_food,
         total_energy=total_energy,
         mean_energy=mean_energy,
@@ -1336,6 +1446,8 @@ def step(
         mean_inbreeding_f=mean_inbreeding_f,
         mean_n_hom=mean_n_hom,
         mean_n_het=mean_n_het,
+        mean_trail=mean_trail,
+        max_trail=max_trail,
         mean_genes=tuple(float(v) for v in g_means_arr) if (collect_gene_stats and state.n_alive > 0) else None,
         std_genes=tuple(float(v) for v in g_stds_arr) if (collect_gene_stats and state.n_alive > 0) else None,
     )

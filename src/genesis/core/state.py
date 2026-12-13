@@ -100,6 +100,35 @@ class KernelParams(NamedTuple):
     ibd_kappa_f: float
     ibd_b_lethal: float
     ibd_max_depth: int
+    # v0.2c pheromones / proto-roads
+    pheromones_enabled: bool
+    trail_max: float
+    log_1_plus_tmax: float
+    q_forage: float
+    q_move: float
+    f_trail_min: float
+    w_trail: float
+    beta_trail: float
+    road_discount: float
+    k_road: float
+    # v0.2c 3-phase aging & compensators
+    aging_three_phase: bool
+    aging_compensator: bool
+    juvenile_harvest_floor: float
+    elder_harvest_floor: float
+    elder_harvest_slope: float
+    elder_met_slope: float
+    # v0.2c kin altruism (ACTION_SHARE)
+    kin_altruism_enabled: bool
+    w_share: float
+    kin_r_min: float
+    kin_ibd_depth: int
+    theta_need: float
+    theta_donor: float
+    theta_donor_elder: float
+    elder_cost_discount: float
+    share_frac: float
+    eta_share: float
     metabolism_enabled: bool
     h_plan: int
     k_patch: float
@@ -122,8 +151,10 @@ def build_kernel_params(cfg: SimConfig) -> KernelParams:
     lc = cfg.lifecycle
     rep = cfg.reproduction
     ag = cfg.aging
+    ph = cfg.pheromones
+    ka = cfg.kin_altruism
     d = cfg.decision
-    c_soc_eff = g.c_soc if (cfg.pheromones.enabled or cfg.kin_altruism.enabled) else 0.0
+    c_soc_eff = g.c_soc if (ph.enabled or ka.enabled) else 0.0
     inb_map = {"off": 0, "recessive_load": 1, "pedigree_ibd": 2}
     post_repro_eff = ag.post_repro_age if ag.mode == "three_phase" else lc.hard_max_age
     return KernelParams(
@@ -173,6 +204,32 @@ def build_kernel_params(cfg: SimConfig) -> KernelParams:
         ibd_kappa_f=g.ibd_kappa_f,
         ibd_b_lethal=g.ibd_b_lethal,
         ibd_max_depth=g.ibd_max_depth,
+        pheromones_enabled=bool(ph.enabled),
+        trail_max=ph.trail_max,
+        log_1_plus_tmax=math.log(1.0 + ph.trail_max),
+        q_forage=ph.q_forage,
+        q_move=ph.q_move,
+        f_trail_min=ph.f_trail_min,
+        w_trail=ph.w_trail,
+        beta_trail=ph.beta_trail,
+        road_discount=ph.road_discount,
+        k_road=ph.k_road,
+        aging_three_phase=(ag.mode == "three_phase"),
+        aging_compensator=bool(ag.compensator_enabled),
+        juvenile_harvest_floor=ag.juvenile_harvest_floor,
+        elder_harvest_floor=ag.elder_harvest_floor,
+        elder_harvest_slope=ag.elder_harvest_slope,
+        elder_met_slope=ag.elder_met_slope,
+        kin_altruism_enabled=bool(ka.enabled),
+        w_share=ka.w_share,
+        kin_r_min=ka.r_min,
+        kin_ibd_depth=ka.ibd_depth,
+        theta_need=ka.theta_need,
+        theta_donor=ka.theta_donor,
+        theta_donor_elder=ka.theta_donor_elder,
+        elder_cost_discount=ka.elder_cost_discount,
+        share_frac=ka.share_frac,
+        eta_share=ka.eta_share,
         metabolism_enabled=lc.metabolism_enabled,
         h_plan=d.h_plan,
         k_patch=d.k_patch,
@@ -286,6 +343,7 @@ class EnergyLedger:
     tick_metabolism_burn: float = 0.0
     tick_move_burn: float = 0.0
     tick_repro_overhead: float = 0.0
+    tick_share_loss: float = 0.0
     tick_death_loss: float = 0.0
     # Cumulative totals
     cum_harvested_energy: float = 0.0
@@ -294,6 +352,7 @@ class EnergyLedger:
     cum_metabolism_burn: float = 0.0
     cum_move_burn: float = 0.0
     cum_repro_overhead: float = 0.0
+    cum_share_loss: float = 0.0
     cum_death_loss: float = 0.0
 
     def record_tick(
@@ -305,6 +364,7 @@ class EnergyLedger:
         move_burn: float,
         repro_overhead: float,
         death_loss: float,
+        share_loss: float = 0.0,
     ) -> None:
         self.tick_harvested_energy = float(harvested_energy)
         self.tick_assimilation_loss = float(assimilation_loss)
@@ -312,6 +372,7 @@ class EnergyLedger:
         self.tick_metabolism_burn = float(metabolism_burn)
         self.tick_move_burn = float(move_burn)
         self.tick_repro_overhead = float(repro_overhead)
+        self.tick_share_loss = float(share_loss)
         self.tick_death_loss = float(death_loss)
         self.cum_harvested_energy += self.tick_harvested_energy
         self.cum_assimilation_loss += self.tick_assimilation_loss
@@ -319,6 +380,7 @@ class EnergyLedger:
         self.cum_metabolism_burn += self.tick_metabolism_burn
         self.cum_move_burn += self.tick_move_burn
         self.cum_repro_overhead += self.tick_repro_overhead
+        self.cum_share_loss += self.tick_share_loss
         self.cum_death_loss += self.tick_death_loss
 
     def to_array(self) -> np.ndarray:
@@ -330,6 +392,7 @@ class EnergyLedger:
                 self.tick_metabolism_burn,
                 self.tick_move_burn,
                 self.tick_repro_overhead,
+                self.tick_share_loss,
                 self.tick_death_loss,
                 self.cum_harvested_energy,
                 self.cum_assimilation_loss,
@@ -337,6 +400,7 @@ class EnergyLedger:
                 self.cum_metabolism_burn,
                 self.cum_move_burn,
                 self.cum_repro_overhead,
+                self.cum_share_loss,
                 self.cum_death_loss,
             ],
             dtype=np.float64,
@@ -354,7 +418,11 @@ class TickStats:
     act_forage: int = 0
     act_move: int = 0
     act_reproduce: int = 0
+    act_share: int = 0
     act_rest: int = 0
+    share_events: int = 0
+    share_energy_total: float = 0.0
+    share_loss: float = 0.0
     total_food: float = 0.0
     total_energy: float = 0.0
     mean_energy: float = 0.0
@@ -369,6 +437,8 @@ class TickStats:
     mean_inbreeding_f: float = 0.0
     mean_n_hom: float = 0.0
     mean_n_het: float = 0.0
+    mean_trail: float = 0.0
+    max_trail: float = 0.0
     # Optional single-pass gene summary populated in @njit (P1a)
     mean_genes: tuple[float, ...] | None = None
     std_genes: tuple[float, ...] | None = None
@@ -398,6 +468,7 @@ class WorldState:
     k_eff: np.ndarray           # float64[H, W]
     r_eff: np.ndarray           # float64[H, W]
     agent_count: np.ndarray     # int32[H, W]
+    trail: np.ndarray           # float64[H, W] (v0.2c pheromones / proto-roads)
     # Agent SoA pool (length cap)
     agent_id: np.ndarray        # int64[cap]
     alive: np.ndarray           # bool[cap]
@@ -441,7 +512,8 @@ class WorldState:
     alive_by_id: np.ndarray     # int32[cap] strictly sorted by agent_id in [:n_alive]
     order_buf: np.ndarray       # int32[cap] reusable activation-order buffer
     lineage_counts: np.ndarray  # int32[max_lin] active agent count per founder lineage_id
-    # Non-serialized zero-allocation @njit working buffers (v0.2b)
+    # Non-serialized zero-allocation @njit working buffers (v0.2b/c)
+    trail_tmp: np.ndarray       # float64[H, W]
     cell_head: np.ndarray       # int32[H * W]
     agent_next: np.ndarray      # int32[cap]
     mate_slot: np.ndarray       # int32[cap]
@@ -798,6 +870,7 @@ def create_initial_state(config: SimConfig) -> WorldState:
         k_eff=map_data.k_base.copy(),
         r_eff=map_data.r_base.copy(),
         agent_count=np.zeros((h, w), dtype=np.int32),
+        trail=np.zeros((h, w), dtype=np.float64),
         agent_id=np.full(cap, -1, dtype=np.int64),
         alive=np.zeros(cap, dtype=np.bool_),
         x=np.zeros(cap, dtype=np.int16),
@@ -836,6 +909,7 @@ def create_initial_state(config: SimConfig) -> WorldState:
         alive_by_id=np.empty(cap, dtype=np.int32),
         order_buf=np.empty(cap, dtype=np.int32),
         lineage_counts=np.zeros(max(n0 + 1, 16), dtype=np.int32),
+        trail_tmp=np.zeros((h, w), dtype=np.float64),
         cell_head=np.full(h * w, -1, dtype=np.int32),
         agent_next=np.full(cap, -1, dtype=np.int32),
         mate_slot=np.full(cap, -1, dtype=np.int32),
@@ -898,6 +972,7 @@ def compute_state_hash(state: WorldState) -> str:
         state.k_eff,
         state.r_eff,
         state.agent_count,
+        state.trail,
         # Agent SoA pool
         state.agent_id,
         state.alive,

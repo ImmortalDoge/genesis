@@ -91,7 +91,7 @@ def test_sexual_pair_energy_ledger_action_balance_and_child_cap_refund() -> None
 
         # Action balance: every post-phase-3 alive agent executes exactly 1 action, and act_reproduce == 2 * births!
         n_post_p3 = prev_n - (st.deaths_starvation + st.deaths_age + st.deaths_load)
-        assert st.act_forage + st.act_move + st.act_reproduce + st.act_rest == n_post_p3
+        assert st.act_forage + st.act_move + st.act_reproduce + st.act_share + st.act_rest == n_post_p3
         assert st.act_reproduce == 2 * st.births
         assert st.n_alive == n_post_p3 + st.births
 
@@ -102,6 +102,7 @@ def test_sexual_pair_energy_ledger_action_balance_and_child_cap_refund() -> None
             - el.tick_metabolism_burn
             - el.tick_move_burn
             - el.tick_repro_overhead
+            - el.tick_share_loss
             - el.tick_death_loss
         )
         assert np.isclose(state.total_energy() - prev_e, expected_de, rtol=1e-10, atol=1e-8)

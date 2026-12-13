@@ -124,7 +124,7 @@ def test_deaths_load_accounting_and_purging_mechanics() -> None:
         # Exact population balance including deaths_load (§0.3)
         assert st.n_alive - prev_n == st.births - (st.deaths_starvation + st.deaths_age + st.deaths_load)
 
-        # Exact closed EnergyLedger including death_loss from deaths_load
+        # Exact closed EnergyLedger including death_loss & share_loss
         el = state.energy_ledger
         expected_de = (
             el.tick_harvested_energy
@@ -132,6 +132,7 @@ def test_deaths_load_accounting_and_purging_mechanics() -> None:
             - el.tick_metabolism_burn
             - el.tick_move_burn
             - el.tick_repro_overhead
+            - el.tick_share_loss
             - el.tick_death_loss
         )
         assert np.isclose(state.total_energy() - prev_e, expected_de, rtol=1e-10, atol=1e-8)
