@@ -18,10 +18,13 @@ from genesis.core.genetics import (
     reflect_01,
     sample_temperament,
 )
+from genesis.core.pedigree import IBD_BUF_CAP, PEDIGREE_MAX_ID
+from genesis.core.recessive_load import init_founder_chromosomes
 from genesis.core.rng import (
     PURPOSE_GENE_BASE,
     PURPOSE_HEADING,
     PURPOSE_INIT_AGE,
+    PURPOSE_SEX,
     RNG_SPAWN,
     agent_normal,
     agent_u64,
@@ -85,6 +88,18 @@ class KernelParams(NamedTuple):
     e_overhead: float
     temperament_std: float
     temperament_clip: float
+    repro_sexual: bool
+    mate_choice_avoid_kin: bool
+    alpha_m: float
+    post_repro_age_eff: int
+    inbreeding_mode: int  # 0=off, 1=recessive_load, 2=pedigree_ibd
+    mu_del: float
+    h_dom: float
+    s_met: float
+    s_mort: float
+    ibd_kappa_f: float
+    ibd_b_lethal: float
+    ibd_max_depth: int
     metabolism_enabled: bool
     h_plan: int
     k_patch: float
@@ -106,8 +121,11 @@ def build_kernel_params(cfg: SimConfig) -> KernelParams:
     g = cfg.genetics
     lc = cfg.lifecycle
     rep = cfg.reproduction
+    ag = cfg.aging
     d = cfg.decision
     c_soc_eff = g.c_soc if (cfg.pheromones.enabled or cfg.kin_altruism.enabled) else 0.0
+    inb_map = {"off": 0, "recessive_load": 1, "pedigree_ibd": 2}
+    post_repro_eff = ag.post_repro_age if ag.mode == "three_phase" else lc.hard_max_age
     return KernelParams(
         sim_seed_u64=np.uint64(int(cfg.sim_seed) & 0xFFFFFFFFFFFFFFFF),
         geometry_octile=(cfg.geometry.mode == "octile_sqrt2"),
@@ -143,6 +161,18 @@ def build_kernel_params(cfg: SimConfig) -> KernelParams:
         e_overhead=rep.e_overhead,
         temperament_std=rep.temperament_std,
         temperament_clip=rep.temperament_clip,
+        repro_sexual=(rep.mode == "sexual"),
+        mate_choice_avoid_kin=(rep.mate_choice == "avoid_close_kin"),
+        alpha_m=rep.alpha_m,
+        post_repro_age_eff=post_repro_eff,
+        inbreeding_mode=inb_map[g.inbreeding_effect_mode],
+        mu_del=g.mu_del,
+        h_dom=g.h_dom,
+        s_met=g.s_met,
+        s_mort=g.s_mort,
+        ibd_kappa_f=g.ibd_kappa_f,
+        ibd_b_lethal=g.ibd_b_lethal,
+        ibd_max_depth=g.ibd_max_depth,
         metabolism_enabled=lc.metabolism_enabled,
         h_plan=d.h_plan,
         k_patch=d.k_patch,
@@ -320,6 +350,7 @@ class TickStats:
     births: int = 0
     deaths_starvation: int = 0
     deaths_age: int = 0
+    deaths_load: int = 0
     act_forage: int = 0
     act_move: int = 0
     act_reproduce: int = 0
@@ -333,6 +364,11 @@ class TickStats:
     active_lineages: int = 0
     pool_full_hit: bool = False
     mean_delta_t: float = 0.0
+    sex_ratio_f: float = 0.0
+    mate_pairs: int = 0
+    mean_inbreeding_f: float = 0.0
+    mean_n_hom: float = 0.0
+    mean_n_het: float = 0.0
     # Optional single-pass gene summary populated in @njit (P1a)
     mean_genes: tuple[float, ...] | None = None
     std_genes: tuple[float, ...] | None = None
@@ -376,16 +412,24 @@ class WorldState:
     mem_food: np.ndarray        # float64[cap]
     mem_tick: np.ndarray        # int32[cap]
     genome: np.ndarray          # float64[cap, 7]
+    sex: np.ndarray             # uint8[cap] (0=F, 1=M)
     repro_cooldown: np.ndarray  # int16[cap]
     temperament: np.ndarray     # float32[cap]
     lineage_id: np.ndarray      # int64[cap]
     parent_a_id: np.ndarray     # int64[cap]
     parent_b_id: np.ndarray     # int64[cap]
+    inbreeding_f: np.ndarray    # float32[cap]
+    chrom_a: np.ndarray         # uint64[cap]
+    chrom_b: np.ndarray         # uint64[cap]
     generation: np.ndarray      # int32[cap]
     birth_tick: np.ndarray      # int32[cap]
     birth_x: np.ndarray         # int16[cap]
     birth_y: np.ndarray         # int16[cap]
     birth_biome: np.ndarray     # uint8[cap]
+    # Compact flat PedigreeTable (indexed by agent_id < next_agent_id; 12 B/birth)
+    ped_parent_a: np.ndarray    # int32[ped_cap]
+    ped_parent_b: np.ndarray    # int32[ped_cap]
+    ped_f: np.ndarray           # float32[ped_cap]
     # Pool bookkeeping
     free_slots: np.ndarray      # int32[cap] min-heap in [:n_free]
     n_free: int
@@ -397,6 +441,14 @@ class WorldState:
     alive_by_id: np.ndarray     # int32[cap] strictly sorted by agent_id in [:n_alive]
     order_buf: np.ndarray       # int32[cap] reusable activation-order buffer
     lineage_counts: np.ndarray  # int32[max_lin] active agent count per founder lineage_id
+    # Non-serialized zero-allocation @njit working buffers (v0.2b)
+    cell_head: np.ndarray       # int32[H * W]
+    agent_next: np.ndarray      # int32[cap]
+    mate_slot: np.ndarray       # int32[cap]
+    mate_ready: np.ndarray      # bool[cap]
+    repro_paired_done: np.ndarray  # bool[cap]
+    ibd_nodes: np.ndarray       # int32[128]
+    ibd_phi: np.ndarray         # float64[128, 128]
     active_lineages: int = 0
     # Closed accounting ledgers
     food_ledger: FoodLedger = field(default_factory=FoodLedger)
@@ -489,6 +541,10 @@ def grow_pool_if_needed(state: WorldState) -> bool:
     state.mem_tick = _grow_1d(state.mem_tick, -1)
     state.repro_cooldown = _grow_1d(state.repro_cooldown, 0)
     state.temperament = _grow_1d(state.temperament, np.float32(1.0))
+    state.sex = _grow_1d(state.sex, np.uint8(0))
+    state.inbreeding_f = _grow_1d(state.inbreeding_f, np.float32(0.0))
+    state.chrom_a = _grow_1d(state.chrom_a, np.uint64(0))
+    state.chrom_b = _grow_1d(state.chrom_b, np.uint64(0))
     state.lineage_id = _grow_1d(state.lineage_id, -1)
     state.parent_a_id = _grow_1d(state.parent_a_id, -1)
     state.parent_b_id = _grow_1d(state.parent_b_id, -1)
@@ -506,6 +562,10 @@ def grow_pool_if_needed(state: WorldState) -> bool:
     new_alive_by_id[: state.n_alive] = state.alive_by_id[: state.n_alive]
     state.alive_by_id = new_alive_by_id
     state.order_buf = np.empty(new_cap, dtype=np.int32)
+    state.agent_next = np.full(new_cap, -1, dtype=np.int32)
+    state.mate_slot = np.full(new_cap, -1, dtype=np.int32)
+    state.mate_ready = np.zeros(new_cap, dtype=np.bool_)
+    state.repro_paired_done = np.zeros(new_cap, dtype=np.bool_)
 
     # Append new slots [old_cap, new_cap) to min-heap (all strictly larger than existing slots)
     new_free = np.empty(new_cap, dtype=np.int32)
@@ -514,6 +574,28 @@ def grow_pool_if_needed(state: WorldState) -> bool:
     new_free[state.n_free : state.n_free + n_added] = np.arange(old_cap, new_cap, dtype=np.int32)
     state.free_slots = new_free
     state.n_free += n_added
+    return True
+
+
+def grow_pedigree_if_needed(state: WorldState) -> bool:
+    """Grow flat PedigreeTable on Python tick boundary before births can overflow ped_cap."""
+    if state.next_agent_id >= PEDIGREE_MAX_ID - max(state.n_alive, 1):
+        raise OverflowError(
+            f"PedigreeTable next_agent_id ({state.next_agent_id}) approaching int32 limit ({PEDIGREE_MAX_ID})."
+        )
+    old_cap = int(state.ped_parent_a.shape[0])
+    if state.next_agent_id + state.n_alive < old_cap:
+        return False
+    new_cap = max(old_cap * 2, state.next_agent_id + state.n_alive + 256)
+    new_pa = np.full(new_cap, -1, dtype=np.int32)
+    new_pb = np.full(new_cap, -1, dtype=np.int32)
+    new_f = np.zeros(new_cap, dtype=np.float32)
+    new_pa[:old_cap] = state.ped_parent_a
+    new_pb[:old_cap] = state.ped_parent_b
+    new_f[:old_cap] = state.ped_f
+    state.ped_parent_a = new_pa
+    state.ped_parent_b = new_pb
+    state.ped_f = new_f
     return True
 
 
@@ -620,6 +702,7 @@ def _spawn_initial_population(state: WorldState, map_data: MapData) -> float:
         )
         e0 = cfg.population.init_energy_frac * e_max
         age0 = int(agent_u64(sim_seed_u64, u_tick0, aid_u64, PURPOSE_INIT_AGE) % age_mod)
+        sex0 = int(agent_u64(sim_seed_u64, u_tick0, aid_u64, PURPOSE_SEX) & np.uint64(1))
         heading0 = int(agent_u64(sim_seed_u64, u_tick0, aid_u64, PURPOSE_HEADING) & np.uint64(7))
         temp0 = float(
             sample_temperament(
@@ -630,6 +713,7 @@ def _spawn_initial_population(state: WorldState, map_data: MapData) -> float:
                 rep_cfg.temperament_clip,
             )
         )
+        ca0, cb0 = init_founder_chromosomes(sim_seed_u64, aid_u64, g_cfg.init_load_freq)
 
         state.agent_id[slot] = aid
         state.alive[slot] = True
@@ -643,16 +727,24 @@ def _spawn_initial_population(state: WorldState, map_data: MapData) -> float:
         state.mem_y[slot] = -1
         state.mem_food[slot] = 0.0
         state.mem_tick[slot] = -1
+        state.sex[slot] = np.uint8(sex0)
         state.repro_cooldown[slot] = 0
         state.temperament[slot] = np.float32(temp0)
         state.lineage_id[slot] = aid
         state.parent_a_id[slot] = -1
         state.parent_b_id[slot] = -1
+        state.inbreeding_f[slot] = np.float32(0.0)
+        state.chrom_a[slot] = ca0
+        state.chrom_b[slot] = cb0
         state.generation[slot] = 0
         state.birth_tick[slot] = 0
         state.birth_x[slot] = chosen_x
         state.birth_y[slot] = chosen_y
         state.birth_biome[slot] = state.biome_id[chosen_y, chosen_x]
+
+        state.ped_parent_a[aid] = np.int32(-1)
+        state.ped_parent_b[aid] = np.int32(-1)
+        state.ped_f[aid] = np.float32(0.0)
 
         state.alive_by_id[state.n_alive] = np.int32(slot)
         state.lineage_counts[aid] += 1
@@ -684,6 +776,7 @@ def create_initial_state(config: SimConfig) -> WorldState:
     free_slots = np.arange(cap, dtype=np.int32)
     rng_states = init_rng_streams(config.sim_seed)
     food = map_data.k_base.copy()
+    ped_cap = max(65_536, 4 * cap, n0 + 256)
 
     state = WorldState(
         config=config,
@@ -718,16 +811,23 @@ def create_initial_state(config: SimConfig) -> WorldState:
         mem_food=np.zeros(cap, dtype=np.float64),
         mem_tick=np.full(cap, -1, dtype=np.int32),
         genome=np.zeros((cap, NUM_GENES), dtype=np.float64),
+        sex=np.zeros(cap, dtype=np.uint8),
         repro_cooldown=np.zeros(cap, dtype=np.int16),
         temperament=np.ones(cap, dtype=np.float32),
         lineage_id=np.full(cap, -1, dtype=np.int64),
         parent_a_id=np.full(cap, -1, dtype=np.int64),
         parent_b_id=np.full(cap, -1, dtype=np.int64),
+        inbreeding_f=np.zeros(cap, dtype=np.float32),
+        chrom_a=np.zeros(cap, dtype=np.uint64),
+        chrom_b=np.zeros(cap, dtype=np.uint64),
         generation=np.zeros(cap, dtype=np.int32),
         birth_tick=np.zeros(cap, dtype=np.int32),
         birth_x=np.zeros(cap, dtype=np.int16),
         birth_y=np.zeros(cap, dtype=np.int16),
         birth_biome=np.zeros(cap, dtype=np.uint8),
+        ped_parent_a=np.full(ped_cap, -1, dtype=np.int32),
+        ped_parent_b=np.full(ped_cap, -1, dtype=np.int32),
+        ped_f=np.zeros(ped_cap, dtype=np.float32),
         free_slots=free_slots,
         n_free=cap,
         n_alive=0,
@@ -736,6 +836,13 @@ def create_initial_state(config: SimConfig) -> WorldState:
         alive_by_id=np.empty(cap, dtype=np.int32),
         order_buf=np.empty(cap, dtype=np.int32),
         lineage_counts=np.zeros(max(n0 + 1, 16), dtype=np.int32),
+        cell_head=np.full(h * w, -1, dtype=np.int32),
+        agent_next=np.full(cap, -1, dtype=np.int32),
+        mate_slot=np.full(cap, -1, dtype=np.int32),
+        mate_ready=np.zeros(cap, dtype=np.bool_),
+        repro_paired_done=np.zeros(cap, dtype=np.bool_),
+        ibd_nodes=np.empty(IBD_BUF_CAP, dtype=np.int32),
+        ibd_phi=np.empty((IBD_BUF_CAP, IBD_BUF_CAP), dtype=np.float64),
         active_lineages=0,
         initial_food_total=float(np.sum(food)),
     )
@@ -805,16 +912,24 @@ def compute_state_hash(state: WorldState) -> str:
         state.mem_food,
         state.mem_tick,
         state.genome,
+        state.sex,
         state.repro_cooldown,
         state.temperament,
         state.lineage_id,
         state.parent_a_id,
         state.parent_b_id,
+        state.inbreeding_f,
+        state.chrom_a,
+        state.chrom_b,
         state.generation,
         state.birth_tick,
         state.birth_x,
         state.birth_y,
         state.birth_biome,
+        # PedigreeTable active slice strictly [:next_agent_id] (§3.2)
+        state.ped_parent_a[: state.next_agent_id],
+        state.ped_parent_b[: state.next_agent_id],
+        state.ped_f[: state.next_agent_id],
         # Pool & lineage bookkeeping
         state.free_slots[: state.n_free],
         state.lineage_counts,

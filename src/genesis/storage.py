@@ -18,6 +18,7 @@ import scipy
 from genesis import MODEL_ID, SCHEMA_VERSION, SEMANTICS_VERSION
 from genesis.config import SimConfig
 from genesis.core.genetics import GENE_NAMES
+from genesis.core.pedigree import IBD_BUF_CAP
 from genesis.core.rng import rng_states_from_json_strings, rng_states_to_json_strings
 from genesis.core.state import (
     EnergyLedger,
@@ -84,16 +85,24 @@ def save_snapshot(state: WorldState, prefix: str | Path) -> tuple[Path, Path, st
         mem_food=state.mem_food,
         mem_tick=state.mem_tick,
         genome=state.genome,
+        sex=state.sex,
         repro_cooldown=state.repro_cooldown,
         temperament=state.temperament,
         lineage_id=state.lineage_id,
         parent_a_id=state.parent_a_id,
         parent_b_id=state.parent_b_id,
+        inbreeding_f=state.inbreeding_f,
+        chrom_a=state.chrom_a,
+        chrom_b=state.chrom_b,
         generation=state.generation,
         birth_tick=state.birth_tick,
         birth_x=state.birth_x,
         birth_y=state.birth_y,
         birth_biome=state.birth_biome,
+        # PedigreeTable strictly [:next_agent_id] (§3.2)
+        ped_parent_a=state.ped_parent_a[: state.next_agent_id],
+        ped_parent_b=state.ped_parent_b[: state.next_agent_id],
+        ped_f=state.ped_f[: state.next_agent_id],
         # Pool & lineage bookkeeping + PRNG
         free_slots=state.free_slots,
         alive_by_id=state.alive_by_id[: state.n_alive],
@@ -162,6 +171,16 @@ def load_snapshot(prefix: str | Path) -> WorldState:
 
         lineage_counts = data["lineage_counts"].astype(np.int32).copy()
         active_lineages = int(meta.get("active_lineages", int(np.count_nonzero(lineage_counts))))
+        next_aid = int(meta["next_agent_id"])
+
+        ped_cap = max(65_536, next_aid + n_alive + 256)
+        ped_pa = np.full(ped_cap, -1, dtype=np.int32)
+        ped_pb = np.full(ped_cap, -1, dtype=np.int32)
+        ped_f = np.zeros(ped_cap, dtype=np.float32)
+        if next_aid > 0:
+            ped_pa[:next_aid] = data["ped_parent_a"].astype(np.int32)
+            ped_pb[:next_aid] = data["ped_parent_b"].astype(np.int32)
+            ped_f[:next_aid] = data["ped_f"].astype(np.float32)
 
         state = WorldState(
             config=cfg,
@@ -196,24 +215,38 @@ def load_snapshot(prefix: str | Path) -> WorldState:
             mem_food=data["mem_food"].copy(),
             mem_tick=data["mem_tick"].copy(),
             genome=data["genome"].copy(),
+            sex=data["sex"].copy(),
             repro_cooldown=data["repro_cooldown"].copy(),
             temperament=data["temperament"].copy(),
             lineage_id=data["lineage_id"].copy(),
             parent_a_id=data["parent_a_id"].copy(),
             parent_b_id=data["parent_b_id"].copy(),
+            inbreeding_f=data["inbreeding_f"].copy(),
+            chrom_a=data["chrom_a"].copy(),
+            chrom_b=data["chrom_b"].copy(),
             generation=data["generation"].copy(),
             birth_tick=data["birth_tick"].copy(),
             birth_x=data["birth_x"].copy(),
             birth_y=data["birth_y"].copy(),
             birth_biome=data["birth_biome"].copy(),
+            ped_parent_a=ped_pa,
+            ped_parent_b=ped_pb,
+            ped_f=ped_f,
             free_slots=data["free_slots"].copy(),
             n_free=int(meta["n_free"]),
             n_alive=n_alive,
-            next_agent_id=int(meta["next_agent_id"]),
+            next_agent_id=next_aid,
             rng_states=rng_npz,
             alive_by_id=alive_by_id,
             order_buf=np.empty(cap, dtype=np.int32),
             lineage_counts=lineage_counts,
+            cell_head=np.full(int(h) * int(w), -1, dtype=np.int32),
+            agent_next=np.full(cap, -1, dtype=np.int32),
+            mate_slot=np.full(cap, -1, dtype=np.int32),
+            mate_ready=np.zeros(cap, dtype=np.bool_),
+            repro_paired_done=np.zeros(cap, dtype=np.bool_),
+            ibd_nodes=np.empty(IBD_BUF_CAP, dtype=np.int32),
+            ibd_phi=np.empty((IBD_BUF_CAP, IBD_BUF_CAP), dtype=np.float64),
             active_lineages=active_lineages,
             food_ledger=FoodLedger(**meta["food_ledger"]),
             energy_ledger=EnergyLedger(**meta["energy_ledger"]),
@@ -315,7 +348,6 @@ def build_run_manifest(
             "extinction_tick": None,
         },
         "limitations": [
-            "asexual reproduction (v0.1b)",
             "fixed utility weights",
             "static biome_id during climate_shift (only K_eff and r_eff respond)",
         ],
@@ -334,6 +366,7 @@ METRICS_COLUMNS: tuple[str, ...] = (
     "births",
     "deaths_starvation",
     "deaths_age",
+    "deaths_load",
     "act_forage",
     "act_move",
     "act_reproduce",
@@ -346,6 +379,11 @@ METRICS_COLUMNS: tuple[str, ...] = (
     "death_age_sum",
     "active_lineages",
     "mean_delta_t",
+    "sex_ratio_f",
+    "mate_pairs",
+    "mean_inbreeding_f",
+    "mean_n_hom",
+    "mean_n_het",
     "regen",
     "harvested",
     "cap_clip_loss",
@@ -362,6 +400,7 @@ def extract_metrics_row(state: WorldState, stats: TickStats) -> dict[str, Any]:
         "births": stats.births,
         "deaths_starvation": stats.deaths_starvation,
         "deaths_age": stats.deaths_age,
+        "deaths_load": stats.deaths_load,
         "act_forage": stats.act_forage,
         "act_move": stats.act_move,
         "act_reproduce": stats.act_reproduce,
@@ -374,6 +413,11 @@ def extract_metrics_row(state: WorldState, stats: TickStats) -> dict[str, Any]:
         "death_age_sum": stats.death_age_sum,
         "active_lineages": stats.active_lineages,
         "mean_delta_t": round(stats.mean_delta_t, 4),
+        "sex_ratio_f": round(stats.sex_ratio_f, 4),
+        "mate_pairs": stats.mate_pairs,
+        "mean_inbreeding_f": round(stats.mean_inbreeding_f, 6),
+        "mean_n_hom": round(stats.mean_n_hom, 4),
+        "mean_n_het": round(stats.mean_n_het, 4),
         "regen": round(state.food_ledger.tick_regen, 6),
         "harvested": round(state.food_ledger.tick_harvested, 6),
         "cap_clip_loss": round(state.food_ledger.tick_cap_clip_loss, 6),

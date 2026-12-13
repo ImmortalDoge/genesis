@@ -88,7 +88,7 @@ def make_v01b_compat_config(sim_seed: int, horizon: int = 2000, preset: str = "t
             e_overhead=3.0,
             temperament_std=0.0,
         ),
-        decision=DecisionConfig(k_patch=0.15),
+        decision=DecisionConfig(k_patch=0.15, w_r=1.0),
         aging=AgingConfig(mode="gompertz_1phase"),
         pheromones=PheromoneConfig(enabled=False),
         kin_altruism=KinAltruismConfig(enabled=False),

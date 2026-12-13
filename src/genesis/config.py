@@ -265,8 +265,8 @@ class GeneticsConfig:
     move_base_span: float = 1.1
     harvest_max: float = 3.2
     harvest_span: float = 1.8
-    # v0.2b: pedigree IBD & 64-bit diploid recessive load (default "off" in v0.2a, flipped to "recessive_load" in v0.2b)
-    inbreeding_effect_mode: str = "off"  # "recessive_load" | "pedigree_ibd" | "off"
+    # v0.2b: pedigree IBD & 64-bit diploid recessive load
+    inbreeding_effect_mode: str = "recessive_load"  # "recessive_load" | "pedigree_ibd" | "off"
     init_load_freq: float = 0.03
     mu_del: float = 0.0006
     h_dom: float = 0.04
@@ -291,16 +291,15 @@ class LifecycleConfig:
 class ReproductionConfig:
     """Reproduction strategy (r vs K), non-heritable temperament, and mating policy (v0.2)."""
 
-    # Default "asexual" in v0.2a; flipped to "sexual" in v0.2b
-    mode: str = "asexual"  # "sexual" | "asexual"
+    mode: str = "sexual"  # "sexual" | "asexual"
     mate_choice: str = "random"  # "random" | "avoid_close_kin"
     alpha_m: float = 0.50
-    e_overhead: float = 3.0
-    e_repro_min: float = 9.0
-    e_repro_span: float = 18.0
+    e_overhead: float = 2.0
+    e_repro_min: float = 5.5
+    e_repro_span: float = 10.0
     repro_e_max_cap_frac: float = 0.85
-    cooldown_max: int = 25
-    phi_min: float = 0.35
+    cooldown_max: int = 6
+    phi_min: float = 0.40
     phi_span: float = 0.20
     temperament_std: float = 0.06
     temperament_clip: float = 0.15
@@ -359,7 +358,7 @@ class DecisionConfig:
     e_ref: float = 30.0
     w_f: float = 1.0
     w_m: float = 1.0
-    w_r: float = 1.0
+    w_r: float = 3.5
     w_rest: float = 0.02
     w_crowd: float = 0.05
     w_dist: float = 1.0

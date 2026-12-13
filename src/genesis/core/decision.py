@@ -358,6 +358,7 @@ def evaluate_agent_decision_v2(
     max_density: np.ndarray,
     move_cost_mult: np.ndarray,
     agent_id_arr: np.ndarray,
+    alive_arr: np.ndarray,
     x_arr: np.ndarray,
     y_arr: np.ndarray,
     energy_arr: np.ndarray,
@@ -370,6 +371,7 @@ def evaluate_agent_decision_v2(
     genome_arr: np.ndarray,
     repro_cooldown_arr: np.ndarray,
     temperament_arr: np.ndarray,
+    mate_slot_arr: np.ndarray,
     n_alive: int,
     cap: int,
     p: KernelParams,
@@ -688,24 +690,55 @@ def evaluate_agent_decision_v2(
     )
     if (
         age >= p.maturity_age
+        and age < p.post_repro_age_eff
         and int(repro_cooldown_arr[slot]) == 0
         and e >= e_repro
-        and e > p.e_overhead
     ):
-        if n_alive >= cap:
-            pool_full_blocked = True
-        else:
-            has_space = agent_count[ay, ax] < max_density[ay, ax]
-            if not has_space:
-                for d in range(8):
-                    if is_step_allowed(ax, ay, d, width, height, passable, p.no_corner_cutting):
-                        nx = ax + int(DX_8[d])
-                        ny = ay + int(DY_8[d])
-                        if agent_count[ny, nx] < max_density[ny, nx]:
-                            has_space = True
-                            break
-            if has_space:
-                u_repro = p.w_r * (e - e_repro) / p.e_ref
+        repro_ok = True
+        if p.repro_sexual:
+            m_slot = int(mate_slot_arr[slot])
+            if m_slot < 0 or not alive_arr[m_slot]:
+                repro_ok = False
+            else:
+                m_e_max = energy_max_from_gene(
+                    genome_arr[m_slot, GENE_STORAGE], p.e_max_min, p.e_max_span
+                )
+                m_e_repro = repro_threshold_from_gene(
+                    genome_arr[m_slot, GENE_REPRO_STRATEGY],
+                    m_e_max,
+                    float(temperament_arr[m_slot]),
+                    p.e_repro_min,
+                    p.e_repro_span,
+                    p.repro_e_max_cap_frac,
+                )
+                if energy_arr[m_slot] < m_e_repro:
+                    repro_ok = False
+                else:
+                    mdx = int(x_arr[m_slot]) - ax
+                    mdy = int(y_arr[m_slot]) - ay
+                    if _cheb_delta(mdx, mdy) > 1:
+                        repro_ok = False
+                    elif p.no_corner_cutting and mdx != 0 and mdy != 0:
+                        if not (passable[ay, int(x_arr[m_slot])] or passable[int(y_arr[m_slot]), ax]):
+                            repro_ok = False
+        elif e <= p.e_overhead:
+            repro_ok = False
+
+        if repro_ok:
+            if n_alive >= cap:
+                pool_full_blocked = True
+            else:
+                has_space = agent_count[ay, ax] < max_density[ay, ax]
+                if not has_space:
+                    for d in range(8):
+                        if is_step_allowed(ax, ay, d, width, height, passable, p.no_corner_cutting):
+                            nx = ax + int(DX_8[d])
+                            ny = ay + int(DY_8[d])
+                            if agent_count[ny, nx] < max_density[ny, nx]:
+                                has_space = True
+                                break
+                if has_space:
+                    u_repro = p.w_r * (e - e_repro) / p.e_ref
 
     u_rest = p.w_rest * (e / e_max)
 
@@ -777,6 +810,7 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
         state.max_density,
         state.move_cost_mult,
         state.agent_id,
+        state.alive,
         state.x,
         state.y,
         state.energy,
@@ -789,6 +823,7 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
         state.genome,
         state.repro_cooldown,
         state.temperament,
+        state.mate_slot,
         state.n_alive,
         state.cap,
         p,

@@ -6,7 +6,14 @@ import math
 
 import numpy as np
 
-from genesis.config import LifecycleConfig, MapConfig, PopulationConfig, ProceduralMapConfig, SimConfig
+from genesis.config import (
+    LifecycleConfig,
+    MapConfig,
+    PopulationConfig,
+    ProceduralMapConfig,
+    ReproductionConfig,
+    SimConfig,
+)
 from genesis.core.decision import explain_agent_decision
 from genesis.core.decision_log import (
     ACTION_DEAD,
@@ -241,12 +248,13 @@ def test_eng07_terminal_deaths_and_repro_fallback() -> None:
         assert math.isnan(r["u_rest"])
         assert r["energy"] > 0.0  # Energy captured immediately before zeroing
 
-    # REPRO_FALLBACK_REST when metabolism_enabled=False
+    # REPRO_FALLBACK_REST when metabolism_enabled=False (asexual single-agent scenario)
     cfg_fb = SimConfig(
         sim_seed=9,
         map=MapConfig(width=16, height=16, preset="uniform_control"),
         population=PopulationConfig(initial_count=0, pool_capacity=16),
         lifecycle=LifecycleConfig(metabolism_enabled=False),
+        reproduction=ReproductionConfig(mode="asexual"),
     )
     st_fb = create_initial_state(cfg_fb)
     st_fb.k_base[:, :] = 0.0
