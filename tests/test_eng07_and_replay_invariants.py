@@ -20,7 +20,7 @@ from genesis.experiments.runner import execute_single_run
 def test_version_constants_contract() -> None:
     assert SCHEMA_VERSION == "2.0"
     assert SEMANTICS_VERSION == "2.0"
-    assert REPLAY_FORMAT_VERSION == "1.0"
+    assert REPLAY_FORMAT_VERSION == "2.0"
 
 
 def _make_scenarios() -> list[tuple[str, SimConfig]]:

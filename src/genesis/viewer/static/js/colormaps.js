@@ -23,6 +23,7 @@ export const ACTION_COLORS = {
   1: "#58a6ff",   // MOVE
   2: "#d26eff",   // REPRODUCE
   3: "#8b949e",   // REST
+  4: "#f778ba",   // SHARE
   255: "#f0f6fc", // NONE
 };
 
@@ -111,7 +112,16 @@ const STOPS_VIRIDIS = [
   [253, 231, 37],
 ];
 
+const STOPS_TRAIL = [
+  [22, 26, 36],
+  [78, 52, 92],
+  [168, 76, 114],
+  [236, 146, 72],
+  [255, 232, 128],
+];
+
 export function rampFood(t) { return interpStops(STOPS_FOOD, t); }
+export function rampTrail(t) { return interpStops(STOPS_TRAIL, t); }
 export function rampTerrain(t) { return interpStops(STOPS_TERRAIN, t); }
 export function rampCoolwarm(t) { return interpStops(STOPS_COOLWARM, t); }
 export function rampMoisture(t) { return interpStops(STOPS_MOISTURE, t); }

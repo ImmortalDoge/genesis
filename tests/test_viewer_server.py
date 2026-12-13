@@ -69,7 +69,7 @@ def test_viewer_server_single_compare_gzip_mime_jsonl_and_security(tmp_path: Pat
         st, hdrs, body = _raw_http_request(host, port, "GET", "/api/runs/a/meta.json")
         assert st == 200
         assert hdrs.get("Cache-Control") == "no-store"
-        assert json.loads(body)["replay_format_version"] == "1.0"
+        assert json.loads(body)["replay_format_version"] == "2.0"
 
         # 3. RFC Accept-Encoding negotiation on frames.bin
         st, hdrs, gz_body = _raw_http_request(
@@ -77,18 +77,18 @@ def test_viewer_server_single_compare_gzip_mime_jsonl_and_security(tmp_path: Pat
         )
         assert st == 200
         assert hdrs.get("Content-Encoding") == "gzip"
-        assert gzip.decompress(gz_body)[:4] == b"GNF1"
+        assert gzip.decompress(gz_body)[:4] == b"GNF2"
 
         st, hdrs, raw_body = _raw_http_request(
             host, port, "GET", "/api/runs/a/frames.bin", {"Accept-Encoding": "identity"}
         )
         assert st == 200
         assert "Content-Encoding" not in hdrs
-        assert raw_body[:4] == b"GNF1"
+        assert raw_body[:4] == b"GNF2"
 
         # 4. Decisions: bin on slot A, jsonl on slot B
         st, _, dec_raw = _raw_http_request(host, port, "GET", "/api/runs/a/decisions.bin", {"Accept-Encoding": "identity"})
-        assert st == 200 and dec_raw[:4] == b"GND1"
+        assert st == 200 and dec_raw[:4] == b"GND2"
 
         st, hdrs, dec_txt = _raw_http_request(host, port, "GET", "/api/runs/b/decisions.jsonl")
         assert st == 200
@@ -155,7 +155,7 @@ def test_viewer_server_extinction_metrics_null_and_empty_decisions(tmp_path: Pat
 
         st, _, dec_raw = _raw_http_request(host, port, "GET", "/api/runs/a/decisions.bin", {"Accept-Encoding": "identity"})
         assert st == 200
-        assert dec_raw[:4] == b"GND1"
+        assert dec_raw[:4] == b"GND2"
     finally:
         srv.shutdown()
         srv.server_close()

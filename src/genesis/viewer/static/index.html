@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Genesis v0.1c — Offline Web Viewer</title>
+  <title>Genesis v0.2 — Offline Web Viewer</title>
   <link rel="stylesheet" href="/css/style.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
     <header class="topbar">
       <div class="brand-group">
         <span class="brand-logo">GENESIS</span>
-        <span class="brand-ver">v0.1c</span>
+        <span class="brand-ver">v0.2</span>
         <span id="run-title" class="run-title">Загрузка...</span>
         <span id="compare-warn-badge" class="badge badge-warn hidden"></span>
       </div>
@@ -24,6 +24,7 @@
             <option value="biomes" selected>Биомы (7)</option>
             <option value="food_ratio">Еда (food / K_eff)</option>
             <option value="food_raw">Еда (абс.)</option>
+            <option value="trail">Тропы (феромоны)</option>
             <option value="elevation">Рельеф (elevation)</option>
             <option value="temperature">Температура (T_eff °C)</option>
             <option value="moisture">Влажность + реки</option>
@@ -48,6 +49,12 @@
             <option value="vision">Зрение (R_cont)</option>
             <option value="storage">Запас (E_max)</option>
             <option value="mobility">Мобильность</option>
+            <option value="repro_strategy">Стратегия r/K (g3)</option>
+            <option value="sociality">Социальность (g4)</option>
+            <option value="sex">Пол (F / M)</option>
+            <option value="inbreeding_f">Инбридинг (F)</option>
+            <option value="n_hom">Гомозиготы (n_hom)</option>
+            <option value="n_het">Носительство (n_het)</option>
             <option value="action">Действие</option>
             <option value="age">Возраст</option>
             <option value="generation">Поколение</option>
@@ -198,7 +205,7 @@
           <canvas id="chart-genes" class="chart-canvas"></canvas>
         </div>
         <div class="chart-card">
-          <div class="chart-title">Доли действий (F / M / R / Rest)</div>
+          <div class="chart-title">Доли действий (F / M / R / Sh / Rest)</div>
           <canvas id="chart-actions" class="chart-canvas"></canvas>
         </div>
       </div>

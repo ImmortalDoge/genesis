@@ -463,6 +463,8 @@ def _step_agents_kernel(
                         nan_v,
                         nan_v,
                         nan_v,
+                        nan_v,
+                        -1,
                         int(age[slot]),
                         -1,
                         -1,
@@ -917,6 +919,7 @@ def _step_agents_kernel(
             outcome_code = OUTCOME_REPRO_FALLBACK_REST if repro_disabled_fallback else OUTCOME_REST
 
         if is_tracked:
+            sh_tid = int(agent_id[share_target_slot]) if share_target_slot >= 0 else -1
             n_logged = record_agent_decision(
                 dec_bufs,
                 n_logged,
@@ -931,9 +934,11 @@ def _step_agents_kernel(
                 u_forage,
                 u_move,
                 u_repro,
+                u_share,
                 u_rest,
                 best_target_score,
                 v_mem_used,
+                sh_tid,
                 pre_age,
                 target_x,
                 target_y,

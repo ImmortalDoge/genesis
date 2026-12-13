@@ -7,6 +7,7 @@ export const ACTION_FORAGE = 0;
 export const ACTION_MOVE = 1;
 export const ACTION_REPRODUCE = 2;
 export const ACTION_REST = 3;
+export const ACTION_SHARE = 4;
 export const ACTION_NONE = 255;
 
 export const ACTION_NAMES = {
@@ -14,6 +15,7 @@ export const ACTION_NAMES = {
   [ACTION_MOVE]: "MOVE",
   [ACTION_REPRODUCE]: "REPRODUCE",
   [ACTION_REST]: "REST",
+  [ACTION_SHARE]: "SHARE",
   [ACTION_NONE]: "NONE",
 };
 
@@ -25,6 +27,9 @@ export const OUTCOME_NAMES = [
   "DIED_STARVATION",
   "DIED_AGE",
   "REPRO_FALLBACK_REST",
+  "DIED_LOAD",
+  "REPRODUCE_PARTNER",
+  "SHARE",
 ];
 
 export const MOVE_REASON_NAMES = [
@@ -53,10 +58,15 @@ export function harvestRateFromGene(g, genetics) {
   return genetics.harvest_max - genetics.harvest_span * g;
 }
 
-export function metabolismFromGenes(gVision, gStorage, genetics) {
+export function metabolismFromGenes(gVision, gStorage, genetics, energyVal = null, gSociality = 0.0) {
   const r = visionRadiusFromGene(gVision, genetics);
   const eMax = energyMaxFromGene(gStorage, genetics);
-  return genetics.m0 + genetics.c_v * Math.pow(r, 1.5) + genetics.c_s * eMax;
+  if (genetics.c_s_load !== undefined) {
+    const eUse = energyVal !== null ? Math.max(0, energyVal) : 0.6 * eMax;
+    const cSoc = genetics.c_soc ?? 0.0;
+    return genetics.m0 + genetics.c_v * Math.pow(r, 1.5) + genetics.c_s_load * eUse + (genetics.c_s_cap ?? 0.0) * eMax + cSoc * gSociality;
+  }
+  return genetics.m0 + genetics.c_v * Math.pow(r, 1.5) + (genetics.c_s ?? 0.0) * eMax;
 }
 
 /**

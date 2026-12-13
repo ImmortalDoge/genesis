@@ -1,24 +1,27 @@
 /**
- * Zero-copy Little-Endian binary decoders for GNS1 (static), GNR1 (roster),
- * GNF1 (frames), and GND1 (ENG-07 decisions) with strict alignment checks.
+ * Zero-copy Little-Endian binary decoders for GNS2 (static), GNR2 (roster),
+ * GNF2 (frames), and GND2 (ENG-07 decisions) with strict alignment checks (v0.2).
  */
 
 import { MOVE_REASON_NAMES, OUTCOME_NAMES } from "./datasource.js";
 
 export const FRAME_FLAG_HAS_K_EFF = 1 << 0;
 export const FRAME_FLAG_HAS_CLIMATE_MAPS = 1 << 1;
+export const FRAME_FLAG_HAS_TRAIL = 1 << 2;
 
 const FLAG_FORAGE_OK = 1 << 0;
 const FLAG_MOVE_OK = 1 << 1;
 const FLAG_REPRO_OK = 1 << 2;
 const FLAG_REST_OK = 1 << 3;
 const FLAG_POOL_FULL_BLOCKED = 1 << 4;
+const FLAG_SHARE_OK = 1 << 5;
 
 const CHOSEN_NAME_TO_CODE = {
   FORAGE: 0,
   MOVE: 1,
   REPRODUCE: 2,
   REST: 3,
+  SHARE: 4,
   DEAD: 255,
 };
 
@@ -39,12 +42,12 @@ function pad4Len(n) {
 }
 
 export function decodeStatic(buffer) {
-  if (buffer.byteLength < 16) throw new Error("Truncated GNS1 static header");
+  if (buffer.byteLength < 16) throw new Error("Truncated GNS2 static header");
   const dv = new DataView(buffer);
   const magic = readMagic(dv, 0);
-  if (magic !== "GNS1") throw new Error(`Bad static magic: ${magic}`);
+  if (magic !== "GNS2") throw new Error(`Bad static magic: ${magic}`);
   const version = dv.getUint16(4, true);
-  if (version !== 1) throw new Error(`Unsupported GNS1 version: ${version}`);
+  if (version !== 2) throw new Error(`Unsupported GNS2 version: ${version}`);
   const width = dv.getUint32(8, true);
   const height = dv.getUint32(12, true);
   const c = width * height;
@@ -76,12 +79,12 @@ export function decodeStatic(buffer) {
 }
 
 export function decodeRoster(buffer) {
-  if (buffer.byteLength < 16) throw new Error("Truncated GNR1 roster header");
+  if (buffer.byteLength < 16) throw new Error("Truncated GNR2 roster header");
   const dv = new DataView(buffer);
   const magic = readMagic(dv, 0);
-  if (magic !== "GNR1") throw new Error(`Bad roster magic: ${magic}`);
+  if (magic !== "GNR2") throw new Error(`Bad roster magic: ${magic}`);
   const version = dv.getUint16(4, true);
-  if (version !== 1) throw new Error(`Unsupported GNR1 version: ${version}`);
+  if (version !== 2) throw new Error(`Unsupported GNR2 version: ${version}`);
   const count = dv.getUint32(8, true);
 
   if (count === 0) {
@@ -90,57 +93,75 @@ export function decodeRoster(buffer) {
       agentId: new Uint32Array(0),
       lineageId: new Uint32Array(0),
       parentId: new Int32Array(0),
+      parentAId: new Int32Array(0),
+      parentBId: new Int32Array(0),
       birthTick: new Uint32Array(0),
       generation: new Uint32Array(0),
       birthX: new Int16Array(0),
       birthY: new Int16Array(0),
-      genomeQ: [new Uint16Array(0), new Uint16Array(0), new Uint16Array(0), new Uint16Array(0), new Uint16Array(0)],
+      genomeQ: Array.from({ length: 7 }, () => new Uint16Array(0)),
+      inbreedingFQ: new Uint16Array(0),
       birthBiome: new Uint8Array(0),
+      sex: new Uint8Array(0),
+      nHom: new Uint8Array(0),
+      nHet: new Uint8Array(0),
     };
   }
 
   let off = 16;
   const agentId = new Uint32Array(buffer, off, count); off += count * 4;
   const lineageId = new Uint32Array(buffer, off, count); off += count * 4;
-  const parentId = new Int32Array(buffer, off, count); off += count * 4;
+  const parentAId = new Int32Array(buffer, off, count); off += count * 4;
+  const parentBId = new Int32Array(buffer, off, count); off += count * 4;
   const birthTick = new Uint32Array(buffer, off, count); off += count * 4;
   const generation = new Uint32Array(buffer, off, count); off += count * 4;
   const birthX = new Int16Array(buffer, off, count); off += count * 2;
   const birthY = new Int16Array(buffer, off, count); off += count * 2;
-  const g0 = new Uint16Array(buffer, off, count); off += count * 2;
-  const g1 = new Uint16Array(buffer, off, count); off += count * 2;
-  const g2 = new Uint16Array(buffer, off, count); off += count * 2;
-  const g3 = new Uint16Array(buffer, off, count); off += count * 2;
-  const g4 = new Uint16Array(buffer, off, count); off += count * 2;
+  const genomeQ = [];
+  for (let k = 0; k < 7; k++) {
+    genomeQ.push(new Uint16Array(buffer, off, count));
+    off += count * 2;
+  }
+  const inbreedingFQ = new Uint16Array(buffer, off, count); off += count * 2;
   const birthBiome = new Uint8Array(buffer, off, count); off += count;
+  const sex = new Uint8Array(buffer, off, count); off += count;
+  const nHom = new Uint8Array(buffer, off, count); off += count;
+  const nHet = new Uint8Array(buffer, off, count); off += count;
 
   return {
     count,
     agentId,
     lineageId,
-    parentId,
+    parentId: parentAId,
+    parentAId,
+    parentBId,
     birthTick,
     generation,
     birthX,
     birthY,
-    genomeQ: [g0, g1, g2, g3, g4],
+    genomeQ,
+    inbreedingFQ,
     birthBiome,
+    sex,
+    nHom,
+    nHet,
   };
 }
 
 export function decodeFramesIndex(buffer) {
-  if (buffer.byteLength < 24) throw new Error("Truncated GNF1 frames header");
+  if (buffer.byteLength < 28) throw new Error("Truncated GNF2 frames header");
   const dv = new DataView(buffer);
   const magic = readMagic(dv, 0);
-  if (magic !== "GNF1") throw new Error(`Bad frames magic: ${magic}`);
+  if (magic !== "GNF2") throw new Error(`Bad frames magic: ${magic}`);
   const version = dv.getUint16(4, true);
-  if (version !== 1) throw new Error(`Unsupported GNF1 version: ${version}`);
+  if (version !== 2) throw new Error(`Unsupported GNF2 version: ${version}`);
   const nFrames = dv.getUint32(8, true);
   const width = dv.getUint32(12, true);
   const height = dv.getUint32(16, true);
   const foodScale = dv.getFloat32(20, true);
+  const trailScale = dv.getFloat32(24, true);
 
-  let off = 24;
+  let off = 28;
   const frameTicks = new Int32Array(buffer, off, nFrames); off += nFrames * 4;
   const frameOffsets = new Uint32Array(buffer, off, nFrames); off += nFrames * 4;
 
@@ -151,13 +172,14 @@ export function decodeFramesIndex(buffer) {
     width,
     height,
     foodScale,
+    trailScale,
     frameTicks,
     frameOffsets,
   };
 }
 
 export function decodeSingleFrame(framesIndex, frameIdx) {
-  const { buffer, dv, width, height, foodScale, frameOffsets } = framesIndex;
+  const { buffer, dv, width, height, foodScale, trailScale, frameOffsets } = framesIndex;
   const foff = frameOffsets[frameIdx];
   const tick = dv.getInt32(foff, true);
   const nAlive = dv.getUint32(foff + 4, true);
@@ -178,6 +200,10 @@ export function decodeSingleFrame(framesIndex, frameIdx) {
   if (frameFlags & FRAME_FLAG_HAS_CLIMATE_MAPS) {
     deltaTQ = new Int16Array(buffer, pos, c); pos += c * 2;
     mRClimQ = new Uint16Array(buffer, pos, c); pos += c * 2;
+  }
+  let trailQ = null;
+  if (frameFlags & FRAME_FLAG_HAS_TRAIL) {
+    trailQ = new Uint16Array(buffer, pos, c); pos += c * 2;
   }
   pos += pad4Len(pos - foff);
 
@@ -233,10 +259,12 @@ export function decodeSingleFrame(framesIndex, frameIdx) {
     activeEventMask,
     seasonST,
     foodScale,
+    trailScale,
     foodQ,
     kEffQ,
     deltaTQ,
     mRClimQ,
+    trailQ,
     agents,
   };
 }
@@ -253,9 +281,11 @@ export function emptyDecisions() {
     uForage: new Float32Array(0),
     uMove: new Float32Array(0),
     uReproduce: new Float32Array(0),
+    uShare: new Float32Array(0),
     uRest: new Float32Array(0),
     bestTargetScore: new Float32Array(0),
     vMem: new Float32Array(0),
+    shareTargetId: new Int32Array(0),
     x: new Int16Array(0),
     y: new Int16Array(0),
     age: new Uint16Array(0),
@@ -274,12 +304,12 @@ export function emptyDecisions() {
 }
 
 export function decodeDecisionsBin(buffer) {
-  if (buffer.byteLength < 16) throw new Error("Truncated GND1 decisions header");
+  if (buffer.byteLength < 16) throw new Error("Truncated GND2 decisions header");
   const dv = new DataView(buffer);
   const magic = readMagic(dv, 0);
-  if (magic !== "GND1") throw new Error(`Bad decisions magic: ${magic}`);
+  if (magic !== "GND2") throw new Error(`Bad decisions magic: ${magic}`);
   const version = dv.getUint16(4, true);
-  if (version !== 1) throw new Error(`Unsupported GND1 version: ${version}`);
+  if (version !== 2) throw new Error(`Unsupported GND2 version: ${version}`);
   const n = dv.getUint32(8, true);
   if (n === 0) return emptyDecisions();
 
@@ -293,9 +323,11 @@ export function decodeDecisionsBin(buffer) {
   const uForage = new Float32Array(buffer, off, n); off += n * 4;
   const uMove = new Float32Array(buffer, off, n); off += n * 4;
   const uReproduce = new Float32Array(buffer, off, n); off += n * 4;
+  const uShare = new Float32Array(buffer, off, n); off += n * 4;
   const uRest = new Float32Array(buffer, off, n); off += n * 4;
   const bestTargetScore = new Float32Array(buffer, off, n); off += n * 4;
   const vMem = new Float32Array(buffer, off, n); off += n * 4;
+  const shareTargetId = new Int32Array(buffer, off, n); off += n * 4;
 
   const x = new Int16Array(buffer, off, n); off += n * 2;
   const y = new Int16Array(buffer, off, n); off += n * 2;
@@ -324,9 +356,11 @@ export function decodeDecisionsBin(buffer) {
     uForage,
     uMove,
     uReproduce,
+    uShare,
     uRest,
     bestTargetScore,
     vMem,
+    shareTargetId,
     x,
     y,
     age,
@@ -360,9 +394,11 @@ export function decodeDecisionsJsonl(text) {
     uForage: new Float32Array(n),
     uMove: new Float32Array(n),
     uReproduce: new Float32Array(n),
+    uShare: new Float32Array(n),
     uRest: new Float32Array(n),
     bestTargetScore: new Float32Array(n),
     vMem: new Float32Array(n),
+    shareTargetId: new Int32Array(n),
     x: new Int16Array(n),
     y: new Int16Array(n),
     age: new Uint16Array(n),
@@ -390,9 +426,11 @@ export function decodeDecisionsJsonl(text) {
     out.uForage[i] = r.u_forage === null ? NaN : r.u_forage;
     out.uMove[i] = r.u_move === null ? NaN : r.u_move;
     out.uReproduce[i] = r.u_reproduce === null ? NaN : r.u_reproduce;
+    out.uShare[i] = r.u_share === null || r.u_share === undefined ? NaN : r.u_share;
     out.uRest[i] = r.u_rest === null ? NaN : r.u_rest;
     out.bestTargetScore[i] = r.best_target_score === null ? NaN : r.best_target_score;
     out.vMem[i] = r.v_mem === null ? NaN : r.v_mem;
+    out.shareTargetId[i] = r.share_target_id ?? -1;
     out.x[i] = r.x;
     out.y[i] = r.y;
     out.age[i] = Math.min(r.age, 65535);
@@ -410,6 +448,7 @@ export function decodeDecisionsJsonl(text) {
     if (r.u_forage !== null) fl |= FLAG_FORAGE_OK;
     if (r.u_move !== null) fl |= FLAG_MOVE_OK;
     if (r.u_reproduce !== null) fl |= FLAG_REPRO_OK;
+    if (r.u_share !== null && r.u_share !== undefined) fl |= FLAG_SHARE_OK;
     if (r.u_rest !== null) fl |= FLAG_REST_OK;
     if (r.pool_full_blocked) fl |= FLAG_POOL_FULL_BLOCKED;
     out.flags[i] = fl;

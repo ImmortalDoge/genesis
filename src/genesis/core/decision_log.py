@@ -82,9 +82,10 @@ FLAG_MOVE_OK = 1 << 1
 FLAG_REPRO_OK = 1 << 2
 FLAG_REST_OK = 1 << 3
 FLAG_POOL_FULL_BLOCKED = 1 << 4
+FLAG_SHARE_OK = 1 << 5
 
-DECISIONS_MAGIC = b"GND1"
-DECISIONS_BIN_VERSION = 1
+DECISIONS_MAGIC = b"GND2"
+DECISIONS_BIN_VERSION = 2
 VALID_DECISIONS_FORMATS: tuple[str, ...] = ("bin", "jsonl")
 
 
@@ -102,9 +103,11 @@ class TickDecisionBuffers(NamedTuple):
     u_forage: np.ndarray           # float64[cap]
     u_move: np.ndarray             # float64[cap]
     u_reproduce: np.ndarray        # float64[cap]
+    u_share: np.ndarray            # float64[cap]
     u_rest: np.ndarray             # float64[cap]
     best_target_score: np.ndarray  # float64[cap]
     v_mem: np.ndarray              # float64[cap]
+    share_target_id: np.ndarray    # int32[cap]
     age: np.ndarray                # int32[cap]
     target_x: np.ndarray           # int16[cap]
     target_y: np.ndarray           # int16[cap]
@@ -133,9 +136,11 @@ def allocate_tick_decision_buffers(capacity: int) -> TickDecisionBuffers:
         u_forage=np.empty(cap, dtype=np.float64),
         u_move=np.empty(cap, dtype=np.float64),
         u_reproduce=np.empty(cap, dtype=np.float64),
+        u_share=np.empty(cap, dtype=np.float64),
         u_rest=np.empty(cap, dtype=np.float64),
         best_target_score=np.empty(cap, dtype=np.float64),
         v_mem=np.empty(cap, dtype=np.float64),
+        share_target_id=np.empty(cap, dtype=np.int32),
         age=np.empty(cap, dtype=np.int32),
         target_x=np.empty(cap, dtype=np.int16),
         target_y=np.empty(cap, dtype=np.int16),
@@ -207,9 +212,11 @@ def record_terminal_death(
     bufs.u_forage[out_idx] = nan_val
     bufs.u_move[out_idx] = nan_val
     bufs.u_reproduce[out_idx] = nan_val
+    bufs.u_share[out_idx] = nan_val
     bufs.u_rest[out_idx] = nan_val
     bufs.best_target_score[out_idx] = nan_val
     bufs.v_mem[out_idx] = nan_val
+    bufs.share_target_id[out_idx] = np.int32(-1)
     bufs.age[out_idx] = np.int32(age_val)
     bufs.target_x[out_idx] = np.int16(-1)
     bufs.target_y[out_idx] = np.int16(-1)
@@ -240,9 +247,11 @@ def record_agent_decision(
     u_forage: float,
     u_move: float,
     u_repro: float,
+    u_share: float,
     u_rest: float,
     best_target_score: float,
     v_mem: float,
+    share_target_id: int,
     age_val: int,
     target_x: int,
     target_y: int,
@@ -281,6 +290,12 @@ def record_agent_decision(
     else:
         ur_out = nan_val
 
+    if u_share > neg_cut:
+        flags |= FLAG_SHARE_OK
+        ush_out = u_share
+    else:
+        ush_out = nan_val
+
     if u_rest > neg_cut:
         flags |= FLAG_REST_OK
         urest_out = u_rest
@@ -303,9 +318,11 @@ def record_agent_decision(
     bufs.u_forage[out_idx] = uf_out
     bufs.u_move[out_idx] = um_out
     bufs.u_reproduce[out_idx] = ur_out
+    bufs.u_share[out_idx] = ush_out
     bufs.u_rest[out_idx] = urest_out
     bufs.best_target_score[out_idx] = bts_out
     bufs.v_mem[out_idx] = v_mem
+    bufs.share_target_id[out_idx] = np.int32(share_target_id)
     bufs.age[out_idx] = np.int32(age_val)
     bufs.target_x[out_idx] = np.int16(target_x)
     bufs.target_y[out_idx] = np.int16(target_y)
@@ -593,9 +610,11 @@ class DecisionTracker:
                 "u_forage": b.u_forage[:n_logged].astype(np.float32),
                 "u_move": b.u_move[:n_logged].astype(np.float32),
                 "u_reproduce": b.u_reproduce[:n_logged].astype(np.float32),
+                "u_share": b.u_share[:n_logged].astype(np.float32),
                 "u_rest": b.u_rest[:n_logged].astype(np.float32),
                 "best_target_score": b.best_target_score[:n_logged].astype(np.float32),
                 "v_mem": b.v_mem[:n_logged].astype(np.float32),
+                "share_target_id": b.share_target_id[:n_logged].copy(),
                 "age": np.minimum(b.age[:n_logged], 65535).astype(np.uint16),
                 "target_x": b.target_x[:n_logged].copy(),
                 "target_y": b.target_y[:n_logged].copy(),
@@ -622,7 +641,7 @@ class DecisionTracker:
             aids = self._tick_bufs.agent_id[:n_logged]
             for i in range(n_logged):
                 oc = int(outcomes[i])
-                if oc == OUTCOME_DIED_STARVATION or oc == OUTCOME_DIED_AGE:
+                if oc == OUTCOME_DIED_STARVATION or oc == OUTCOME_DIED_AGE or oc == OUTCOME_DIED_LOAD:
                     dead_id = int(aids[i])
                     if dead_id in self._active_set:
                         self._active_set.discard(dead_id)
@@ -715,8 +734,10 @@ class DecisionTracker:
                     "u_forage": float(b.u_forage[i]),
                     "u_move": float(b.u_move[i]),
                     "u_reproduce": float(b.u_reproduce[i]),
+                    "u_share": float(b.u_share[i]),
                     "u_rest": float(b.u_rest[i]),
                     "best_target_score": float(b.best_target_score[i]),
+                    "share_target_id": int(b.share_target_id[i]),
                     "target_x": int(b.target_x[i]),
                     "target_y": int(b.target_y[i]),
                     "move_dir": int(b.move_dir[i]),
@@ -749,7 +770,7 @@ class DecisionTracker:
 
 
 _DECISION_COL_SPECS: tuple[tuple[str, np.dtype], ...] = (
-    # 4-byte aligned columns (12 x 4 = 48 B)
+    # 4-byte aligned columns (14 x 4 = 56 B)
     ("tick", np.dtype("<i4")),
     ("agent_id", np.dtype("<u4")),
     ("order_index", np.dtype("<i4")),
@@ -759,9 +780,11 @@ _DECISION_COL_SPECS: tuple[tuple[str, np.dtype], ...] = (
     ("u_forage", np.dtype("<f4")),
     ("u_move", np.dtype("<f4")),
     ("u_reproduce", np.dtype("<f4")),
+    ("u_share", np.dtype("<f4")),
     ("u_rest", np.dtype("<f4")),
     ("best_target_score", np.dtype("<f4")),
     ("v_mem", np.dtype("<f4")),
+    ("share_target_id", np.dtype("<i4")),
     # 2-byte aligned columns (7 x 2 = 14 B)
     ("x", np.dtype("<i2")),
     ("y", np.dtype("<i2")),
@@ -894,8 +917,10 @@ def write_decisions_jsonl(soa: dict[str, np.ndarray], path: str | Path) -> Path:
                 "u_forage": _f32_or_none(soa["u_forage"][i]),
                 "u_move": _f32_or_none(soa["u_move"][i]),
                 "u_reproduce": _f32_or_none(soa["u_reproduce"][i]),
+                "u_share": _f32_or_none(soa["u_share"][i]),
                 "u_rest": _f32_or_none(soa["u_rest"][i]),
                 "best_target_score": _f32_or_none(soa["best_target_score"][i]),
+                "share_target_id": int(soa["share_target_id"][i]),
                 "target_x": int(soa["target_x"][i]),
                 "target_y": int(soa["target_y"][i]),
                 "move_dir": int(soa["move_dir"][i]),
@@ -932,15 +957,18 @@ def read_decisions_jsonl(path: str | Path) -> dict[str, np.ndarray]:
         uf = r["u_forage"]
         um = r["u_move"]
         ur = r["u_reproduce"]
+        ush = r.get("u_share")
         urest = r["u_rest"]
         out["u_forage"][i] = math.nan if uf is None else float(uf)
         out["u_move"][i] = math.nan if um is None else float(um)
         out["u_reproduce"][i] = math.nan if ur is None else float(ur)
+        out["u_share"][i] = math.nan if ush is None else float(ush)
         out["u_rest"][i] = math.nan if urest is None else float(urest)
         bts = r["best_target_score"]
         out["best_target_score"][i] = math.nan if bts is None else float(bts)
         vm = r["v_mem"]
         out["v_mem"][i] = math.nan if vm is None else float(vm)
+        out["share_target_id"][i] = int(r.get("share_target_id", -1))
         out["x"][i] = int(r["x"])
         out["y"][i] = int(r["y"])
         out["age"][i] = min(int(r["age"]), 65535)
@@ -961,6 +989,8 @@ def read_decisions_jsonl(path: str | Path) -> dict[str, np.ndarray]:
             fl |= FLAG_MOVE_OK
         if ur is not None:
             fl |= FLAG_REPRO_OK
+        if ush is not None:
+            fl |= FLAG_SHARE_OK
         if urest is not None:
             fl |= FLAG_REST_OK
         if bool(r.get("pool_full_blocked", False)):

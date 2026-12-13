@@ -215,6 +215,12 @@ export class ChartsRenderer {
     drawLineSeries(ctx, mA.tick, mA.cols.mean_vision, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#58a6ff", false);
     drawLineSeries(ctx, mA.tick, mA.cols.mean_storage, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#3fb950", false);
     drawLineSeries(ctx, mA.tick, mA.cols.mean_mobility, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#d29922", false);
+    if (mA.cols.mean_repro_strategy) {
+      drawLineSeries(ctx, mA.tick, mA.cols.mean_repro_strategy, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#d26eff", false);
+    }
+    if (mA.cols.mean_inbreeding_f) {
+      drawLineSeries(ctx, mA.tick, mA.cols.mean_inbreeding_f, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#f85149", false);
+    }
     if (mB) {
       drawLineSeries(ctx, mB.tick, mB.cols.mean_vision, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#58a6ff", true);
       drawLineSeries(ctx, mB.tick, mB.cols.mean_storage, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#3fb950", true);
@@ -250,23 +256,26 @@ export class ChartsRenderer {
       const f = new Float32Array(n);
       const mv = new Float32Array(n);
       const rp = new Float32Array(n);
+      const sh = new Float32Array(n);
       const rs = new Float32Array(n);
       for (let i = 0; i < n; i++) {
         const af = m.cols.act_forage?.[i] || 0;
         const am = m.cols.act_move?.[i] || 0;
         const ar = m.cols.act_reproduce?.[i] || 0;
+        const ash = m.cols.act_share?.[i] || 0;
         const ast = m.cols.act_rest?.[i] || 0;
-        const tot = af + am + ar + ast;
+        const tot = af + am + ar + ash + ast;
         if (tot > 0) {
           f[i] = af / tot;
           mv[i] = am / tot;
           rp[i] = ar / tot;
+          sh[i] = ash / tot;
           rs[i] = ast / tot;
         } else {
-          f[i] = NaN; mv[i] = NaN; rp[i] = NaN; rs[i] = NaN;
+          f[i] = NaN; mv[i] = NaN; rp[i] = NaN; sh[i] = NaN; rs[i] = NaN;
         }
       }
-      return { f, mv, rp, rs };
+      return { f, mv, rp, sh, rs };
     };
 
     const sA = computeShares(srcA.metrics);
@@ -274,6 +283,7 @@ export class ChartsRenderer {
       drawLineSeries(ctx, srcA.metrics.tick, sA.f, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#3fb950", false);
       drawLineSeries(ctx, srcA.metrics.tick, sA.mv, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#58a6ff", false);
       drawLineSeries(ctx, srcA.metrics.tick, sA.rp, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#d26eff", false);
+      drawLineSeries(ctx, srcA.metrics.tick, sA.sh, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#f778ba", false);
       drawLineSeries(ctx, srcA.metrics.tick, sA.rs, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#8b949e", false);
     }
     this._drawPlayhead(ctx, curTick, minTick, maxTick, padL, plotW, padT, plotH);
