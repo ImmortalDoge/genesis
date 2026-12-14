@@ -3,7 +3,7 @@
 > **Статус:** утверждена к реализации (`11.12.2026`, обновлена по итогам технического ревью и решений раздела 5).  
 > **Базовая версия:** `genesis-epoch1-v0.1b` (`main@b42d39b`, `schema_version = "1.3"`, `semantics_version = "1.0"`) + модульный пакет `experiments/` и слой `analytics.py` из ветки `feat/eng05-experiments-analytics@92845a4` *(рекомендуется слить `ENG-05` в `main` до старта реализации `v0.1c`)*.  
 > **Целевая версия:** `genesis-epoch1-v0.1c` (`__version__ = "0.1.0rc0"` — канонический PEP 440, `MODEL_ID = "genesis-epoch1-v0.1c"`, `SCHEMA_VERSION = "1.3"`, `SEMANTICS_VERSION = "1.0"`, `REPLAY_FORMAT_VERSION = "1.0"`).  
-> **Связанные документы:** [epoch1-spec.md](epoch1-spec.md), [epoch1-v0.1b-spec.md](epoch1-v0.1b-spec.md), [SIMULATION_REFERENCE.md](SIMULATION_REFERENCE.md), [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md), [04-evolution-plan-and-roadmap-updates.md](docs/evaluation/04-evolution-plan-and-roadmap-updates.md).
+> **Связанные документы:** [epoch1-spec.md](epoch1-spec.md), [epoch1-v0.1b-spec.md](epoch1-v0.1b-spec.md), [SIMULATION_REFERENCE.md](../SIMULATION_REFERENCE.md), [ADR-0001](../adr/0001-simulation-engine-and-technology-stack.md), [04-evolution-plan-and-roadmap-updates.md](../evaluation/04-evolution-plan-and-roadmap-updates.md).
 
 ---
 
@@ -31,7 +31,7 @@
 2. **Физика и биология ядра НЕ меняются:**
    - Все формулы `core/genetics.py`, `core/environment.py`, `core/decision.py` и `core/engine.py` остаются побитово идентичными `v0.1b` / `v0.1a.2`. Все правки физики из [epoch1-spec.md §10](epoch1-spec.md) остаются в `v0.2`.
 3. **Зависимости:**
-   - В базовый `[project.dependencies]` в [pyproject.toml](pyproject.toml) **не добавляется ни одной новой зависимости** (`numpy`, `numba`, `scipy`, `pyyaml`).
+   - В базовый `[project.dependencies]` в [pyproject.toml](../../pyproject.toml) **не добавляется ни одной новой зависимости** (`numpy`, `numba`, `scipy`, `pyyaml`).
    - Сервер и бинарный формат `replay` используют строго stdlib Python (`http.server`, `gzip`, `struct`, `json`, `webbrowser`, `urllib.parse`).
    - В `src/genesis/viewer/static/` — ноль внешних JS-библиотек, ноль CDN, ноль шагов сборки.
    - `pickle` строго запрещён.
@@ -43,7 +43,7 @@
 ## 1. Архитектура `ENG-07`: пред-тиковое логирование решений Utility AI
 
 ### 1.1. Почему `explain_agent_decision` расходится с реальным решением
-В текущем `v0.1b` функция `explain_agent_decision(state, slot)` ([src/genesis/core/decision.py:510](src/genesis/core/decision.py#L510-L563)) вызывается *после* завершения тика `step(state)`. К этому моменту:
+В текущем `v0.1b` функция `explain_agent_decision(state, slot)` ([src/genesis/core/decision.py:510](../../src/genesis/core/decision.py#L510-L563)) вызывается *после* завершения тика `step(state)`. К этому моменту:
 1. Сам агент уже изменил `food[ay, ax]` (при `FORAGE`), `x/y/energy/heading` (при `MOVE`), `energy/agent_count` (при `REPRODUCE`) и `mem_x/mem_y/mem_food/mem_tick` (на шаге обновления памяти внутри `evaluate_agent_decision_p1a_plus`).
 2. Все агенты, стоявшие *после* данного слота в случайном порядке активации `order`, уже съели часть пищи и переместились по соседним клеткам.
 3. Состояние `rng_states` продвинулось вперёд, что меняет тай-брейки и выбор направления в персистентном исследовании.
@@ -54,7 +54,7 @@
 *(Обратная совместимость: существующая `explain_agent_decision(state, slot)` сохраняется для unit-тестов вроде `test_explain_agent_decision_is_read_only`, с явным предупреждением в docstring, что она оценивает текущее пост-тиковое состояние.)*
 
 ### 1.2. Расширение возвращаемого кортежа `evaluate_agent_decision_p1a_plus`
-В [src/genesis/core/decision.py](src/genesis/core/decision.py) функция `evaluate_agent_decision_p1a_plus` уже вычисляет `score_c0`, `best_target_score`, `best_target_dir`, `v_mem`, `mx`, `my`, `u_forage`, `u_move`, `u_repro`, `u_rest`, `pool_full_blocked`. Для полного объяснения решения достаточно отслеживать в локальных скалярных регистрах (нулевые аллокации в памяти, ноль обращений к PRNG):
+В [src/genesis/core/decision.py](../../src/genesis/core/decision.py) функция `evaluate_agent_decision_p1a_plus` уже вычисляет `score_c0`, `best_target_score`, `best_target_dir`, `v_mem`, `mx`, `my`, `u_forage`, `u_move`, `u_repro`, `u_rest`, `pool_full_blocked`. Для полного объяснения решения достаточно отслеживать в локальных скалярных регистрах (нулевые аллокации в памяти, ноль обращений к PRNG):
 
 - `best_target_x: int = -1`, `best_target_y: int = -1` — координаты цели, давшей `best_target_score` (обновляются синхронно с `best_target_dir` как в ветке строгого улучшения `if sc > ...`, так и **внутри `elif`-ветки reservoir-тай-брейка** при срабатывании `rng_uniform(...) < 1/ties` в строках 379–387 для видимых клеток и 430–438 для памяти);
 - `best_target_kind: int = 0` — источник `best_target`: `0 = none`, `1 = visible`, `2 = memory` (также обновляется в обеих ветках синхронно с `best_target_dir`);
@@ -171,7 +171,7 @@
 ### 1.5. Автовыбор отслеживаемых агентов, приоритет флагов и UX для UI-инспектора
 Поскольку в прогоне рождаются тысячи агентов, а пользователь хочет открыть плеер и сразу исследовать решения, `DecisionTracker` поддерживает **5 детерминированных режимов** (ни один из них не обращается к `state.rng_states`!):
 1. **Отключённый трекинг (`--track-auto none`):** `track_mode = 0`, нулевые накладные расходы (даже при активном `--record-replay`).
-2. **Явный список (`--track-agents 0,5,12,42` и/или `config.tracked_agent_ids`):** отслеживаются указанные `agent_id`. Существующее поле `SimConfig.tracked_agent_ids` ([src/genesis/config.py:459](src/genesis/config.py#L459)) объединяется с `--track-agents`, при этом CLI-флаги **никогда не мутируют `SimConfig`** (сохраняя неизменным `config_hash_sha256`).
+2. **Явный список (`--track-agents 0,5,12,42` и/или `config.tracked_agent_ids`):** отслеживаются указанные `agent_id`. Существующее поле `SimConfig.tracked_agent_ids` ([src/genesis/config.py:459](../../src/genesis/config.py#L459)) объединяется с `--track-agents`, при этом CLI-флаги **никогда не мутируют `SimConfig`** (сохраняя неизменным `config_hash_sha256`).
 3. **Автовыборка представителей (`--track-auto sample:K`, по умолчанию `sample:12` при `--record-replay`):** перед первым тиком детерминированно выбираются `K` живых агентов из `alive_by_id[:n_alive]` со **стратификацией по активным компонентам связности `component_id`** (сначала гарантируется минимум по одному агенту в каждом обитаемом острове/материке, оставшаяся квота распределяется с равномерным шагом индексов). Это гарантирует охват острова и материка как в `genesis run` (тик 0), так и в `genesis branch` (тик 400+).
 4. **Сопровождение династии (`--track-descendants`, лимит `--max-tracked N`, по умолчанию `64`, без искусственного потолка — допустимы `256`, `1024` и т.д.):**
    - Лимит `--max-tracked` ограничивает число **одновременно живых** отслеживаемых агентов (`len(active_tracked_ids) <= max_tracked`), а **не** кумулятивную сумму за весь прогон. После каждого тика на стороне Python (вне симуляционных PRNG!) `DecisionTracker` удаляет умерших агентов из `active_tracked_ids` (их прошлые решения остаются в логе) и сканирует только хвост `alive_by_id[:n_alive]` с `birth_tick == state.tick` ($O(\text{births})$).
@@ -199,7 +199,7 @@
 
 В `v0.1c` формат `WorldState`, `snapshot.npz`, `snapshot.json` и `compute_state_hash()` **не изменяются ни на один байт**. Поэтому утверждена следующая схема:
 - **Сохранить `SCHEMA_VERSION = "1.3"`** и **`SEMANTICS_VERSION = "1.0"`** — это обеспечивает 100% совместимость с существующими снапшотами `v0.1b` (можно напрямую запускать `genesis branch --parent-snapshot <snap_v01b> --record-replay` без перегенерации родительских снапшотов!).
-- Ввести независимую константу **`REPLAY_FORMAT_VERSION = "1.0"`** в [src/genesis/__init__.py](src/genesis/__init__.py) и фиксировать её в `replay/replay_meta.json` и заголовках бинарных файлов (см. §5.1).
+- Ввести независимую константу **`REPLAY_FORMAT_VERSION = "1.0"`** в [src/genesis/__init__.py](../../src/genesis/__init__.py) и фиксировать её в `replay/replay_meta.json` и заголовках бинарных файлов (см. §5.1).
 
 ### 2.2. Сравнение форматов хранения `replay`
 
@@ -394,7 +394,7 @@
    - В `replay_meta.json` фиксируются `"decisions_format": "jsonl"` и `"files.decisions": "decisions.jsonl"`.
    - И Python-функция `load_decision_log(run_dir)`, и `src/genesis/viewer/server.py`, и JS `ReplayDataSource` прозрачно поддерживают **оба** формата (`bin` и `jsonl`).
 
-- **Хранение в `EventEngine` для `ReplayRecorder`:** `EventEngine` уже вычисляет `self._delta_t_buf` и `self._clim_m_r` на каждом тике с активным `climate_shift` ([src/genesis/events.py:89-92](src/genesis/events.py#L89-L92)). Добавляется строго read-only свойство `event_engine.last_climate_maps` (`(has_climate_shift, has_k_eff_mod, delta_t_buf, clim_m_r, active_event_mask)`), не влияющее ни на вычисления, ни на кэш `_m_ones`. **Обязательный сброс:** в самом начале `apply_for_tick` (включая ранний `return` при `not self.events`) флаги `_last_has_climate_shift`, `_last_has_k_eff_mod` и `_last_active_event_mask` сбрасываются в `False`/`0`, чтобы после завершения шока не протекали устаревшие буферы.
+- **Хранение в `EventEngine` для `ReplayRecorder`:** `EventEngine` уже вычисляет `self._delta_t_buf` и `self._clim_m_r` на каждом тике с активным `climate_shift` ([src/genesis/events.py:89-92](../../src/genesis/events.py#L89-L92)). Добавляется строго read-only свойство `event_engine.last_climate_maps` (`(has_climate_shift, has_k_eff_mod, delta_t_buf, clim_m_r, active_event_mask)`), не влияющее ни на вычисления, ни на кэш `_m_ones`. **Обязательный сброс:** в самом начале `apply_for_tick` (включая ранний `return` при `not self.events`) флаги `_last_has_climate_shift`, `_last_has_k_eff_mod` и `_last_active_event_mask` сбрасываются в `False`/`0`, чтобы после завершения шока не протекали устаревшие буферы.
 
 ---
 
@@ -478,7 +478,7 @@ src/genesis/viewer/
 #### 1. Переключаемые слои карты (`Map Layer`)
 | Слой | Источник данных | Визуализация |
 |---|---|---|
-| **Биомы (`biomes`)** *(по умолчанию)* | `biome_id[H, W]`, `elevation`, `river_mask` | Природная 7-цветная палитра `BIOME_RGB` из [preview.py](src/genesis/worldgen/preview.py) (синий — только `6: water` с батиметрией по глубине; `5: river_oasis` — спокойный луговой `#74a85c` с мягким двухступенчатым переходом поймы), переключатель **`Вектор (полигоны)` ↔ `Сетка (клетки)` (`V`)**, опциональный `hillshade` + изолинии, сплайновые реки с реконструкцией горных D8-верховий и полупрозрачный слой еды |
+| **Биомы (`biomes`)** *(по умолчанию)* | `biome_id[H, W]`, `elevation`, `river_mask` | Природная 7-цветная палитра `BIOME_RGB` из [preview.py](../../src/genesis/worldgen/preview.py) (синий — только `6: water` с батиметрией по глубине; `5: river_oasis` — спокойный луговой `#74a85c` с мягким двухступенчатым переходом поймы), переключатель **`Вектор (полигоны)` ↔ `Сетка (клетки)` (`V`)**, опциональный `hillshade` + изолинии, сплайновые реки с реконструкцией горных D8-верховий и полупрозрачный слой еды |
 | **Запас еды (`food_ratio`)** | `food / K_eff` (или сырая `food`) | Градиент от тёмно-землистого (`0%`) к ярко-изумрудному (`100%`), непроходимые `barrier`/`water` выделены фоновым цветом |
 | **Рельеф (`elevation`)** | `elevation[H, W]` | Топографическая шкала `terrain` + изолинии уровня моря (`e_sea`) и гор (`e_highlands`, `e_barrier`) |
 | **Температура (`temperature`)** | `T_base` (или `T_base + ΔT` при шоке) | Шкала `coolwarm` (°C), в тултипе клетки точные `T_base` и `T_eff` |

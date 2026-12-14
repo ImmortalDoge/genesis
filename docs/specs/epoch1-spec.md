@@ -1,7 +1,7 @@
 # Genesis — Спецификация и архитектура Эпохи 1 (Биологическая эволюция и экология)
 
 > **Статус:** финальная спецификация `v0.1a` после закрытия всех блокеров B1–B4 (плюс дорожная карта `v0.1b` → `v0.1c` → `v0.2` → `v0.3`). Код и директории не создаются до отдельной команды.  
-> **Связанные документы:** сводная таблица параметров — [epoch1-params.md](epoch1-params.md); исходные концепции — [02-genesis.md](02-genesis.md), [07-genesis-economic-civilization-lab.md](07-genesis-economic-civilization-lab.md), [12-economic-sandbox.md](12-economic-sandbox.md).  
+> **Связанные документы:** сводная таблица параметров — [epoch1-params.md](epoch1-params.md); исходные концепции — [02-genesis.md](../concepts/02-genesis.md), [07-genesis-economic-civilization-lab.md](../concepts/07-genesis-economic-civilization-lab.md), [12-economic-sandbox.md](../concepts/12-economic-sandbox.md).  
 > **Главный принцип:** *«не добавлять следующий слой, пока предыдущий не интересен сам по себе»*.
 
 ---
@@ -27,7 +27,7 @@ flowchart LR
 ### 1.2. Почему собственное ядро, а не Mesa / NetLogo / Sugarscape
 - **Отличие от классического Sugarscape:** непрерывный многомерный геном с энергетическими компромиссами, логистическая регенерация с сезонностью, полные детерминированные снапшоты и парное A/B ветвление шоков.
 - **Причины собственной реализации:** полный контроль над детерминизмом и 4 независимыми потоками PRNG, замкнутые счета учёта (`FoodLedger` + `EnergyLedger`), плоская SoA-модель на NumPy для прямой компиляции критического цикла через **Numba `@njit`** и нативное ветвление.
-- **Архитектурная верификация (`07.12.2026`):** выбор собственного SoA + Numba ядра подтверждён утверждённым [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md), сравнительными бенчмарками `100..1 000 000` агентов ([EVAL-01](reports/07_12_26-engine_tech_stack_benchmarks.md)) и независимым ревью ([REV-ADR0001](reports/07_12_26-adr0001_independent_review.md)): `Mesa 3.5.4`, `Mesa-Frames` и `SimPy` (для ядра с ветвлением) получили статус `HOLD`, `Polars + Parquet (zstd)` — `ADOPT` строго в опциональной группе `genesis[analytics]`, `Rust + PyO3` — `ASSESS` (по числовым триггерам ADR-0001 §5).
+- **Архитектурная верификация (`07.12.2026`):** выбор собственного SoA + Numba ядра подтверждён утверждённым [ADR-0001](../adr/0001-simulation-engine-and-technology-stack.md), сравнительными бенчмарками `100..1 000 000` агентов ([EVAL-01](../reports/07_12_26-engine_tech_stack_benchmarks.md)) и независимым ревью ([REV-ADR0001](../reports/07_12_26-adr0001_independent_review.md)): `Mesa 3.5.4`, `Mesa-Frames` и `SimPy` (для ядра с ветвлением) получили статус `HOLD`, `Polars + Parquet (zstd)` — `ADOPT` строго в опциональной группе `genesis[analytics]`, `Rust + PyO3` — `ASSESS` (по числовым триггерам ADR-0001 §5).
 
 ---
 
@@ -62,7 +62,7 @@ flowchart LR
   3. **`north_south_gradient`:** широтные полосы по `y`: `[0, 10]` `river_oasis` (~17%), `[11, 22]` `forest_fertile` (~19%), `[23, 40]` `plains` (~28%), `[41, 51]` `highlands` (~17%), `[52, 59]` `arid` (~12.5%), `[60, 63]` `barrier` (~6.5%).
 
 ### 3.2. Биомы и проверка достижимости (`test_biome_viability`)
-При стартовых параметрах метаболизма `v0.1a.2` $m_{\text{avg}} = m(0.5, 0.5, 0.5) = 0.347$ ед./тик (`m_min = 0.275`, `m_max = 0.437`, `conv_eff = 1.0`, см. [SIMULATION_REFERENCE.md](SIMULATION_REFERENCE.md)) и $\text{MSY} = rK/4$:
+При стартовых параметрах метаболизма `v0.1a.2` $m_{\text{avg}} = m(0.5, 0.5, 0.5) = 0.347$ ед./тик (`m_min = 0.275`, `m_max = 0.437`, `conv_eff = 1.0`, см. [SIMULATION_REFERENCE.md](../SIMULATION_REFERENCE.md)) и $\text{MSY} = rK/4$:
 
 | Биом | Проходим | $K_{\text{base}}$ | $r_{\text{base}}$ | $\text{MSY} = rK/4$ | `max_density` | `move_cost_mult` | Агентов/клетку при $m_{\text{avg}}$ |
 |---|---|---|---|---|---|---|---|
@@ -104,7 +104,7 @@ flowchart LR
 ### 4.2. Геном и метаболизм
 Все 5 генов $\in [0, 1]$, мутация с `p_mut`, $\sigma_{\text{mut}}$ и отражающими границами `reflect_01`:
 - `vision` ($g_0$): непрерывный радиус $R_{\text{cont}} = 1.0 + 4.0 \cdot g_0 \in [1.0, 5.0]$, обзор — **евклидов круг** $dx^2 + dy^2 \le R_{\text{cont}}^2$, непрерывная цена $+c_v \cdot R_{\text{cont}}^{1.5}$.
-- `storage` ($g_1$): $E_{\max} = 10 + 40 \cdot g_1 \in [10, 50]$, цена $+c_s \cdot E_{\max}$ (`v0.1a.2`; см. [SIMULATION_REFERENCE.md](SIMULATION_REFERENCE.md)).
+- `storage` ($g_1$): $E_{\max} = 10 + 40 \cdot g_1 \in [10, 50]$, цена $+c_s \cdot E_{\max}$ (`v0.1a.2`; см. [SIMULATION_REFERENCE.md](../SIMULATION_REFERENCE.md)).
 - `mobility` ($g_2$): $\text{move\_base} = 1.6 - 1.1 \cdot g_2$, **цена шага** `move_cost(dest) = move_base · move_cost_mult(dest)`, скорость добычи $\text{harvest\_rate} = 3.2 - 1.8 \cdot g_2$.
 - `neutral_0`, `neutral_1` ($g_3, g_4$): без эффекта и цены.
 - **Метаболизм:** $m(g) = m_0 + c_v \cdot R_{\text{cont}}^{1.5} + c_s \cdot E_{\max}$ (при `last_action == REST` умножается на `rest_discount = 0.6`).
@@ -220,7 +220,7 @@ flowchart LR
 - 3 фазы старения, `health`, `longevity` и «бремя старости» (`v0.2`).
 - Половое размножение, `parent_b_id`, IBD-инбридинг, феромоны и `kin altruism` (`v0.2`).
 - Режим `sandbox`, `species_id`, игровые/фантастические события (отдельная ветка `sandbox-events`).
-- `Polars`/`Parquet`/`DuckDB`/`pyarrow`/`pandas` **не входят в расчётное ядро `genesis.core`** (базовые зависимости: `numpy`, `numba`, `scipy`, `pyyaml`). Начиная с `v0.1b` (по [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md), условие `C4`), `Polars + Parquet (zstd)` и `DuckDB` разрешены строго в опциональной группе `genesis[analytics]` для хранения и анализа результатов серий (в `v0.1b` CSV остаётся форматом по умолчанию). Экономика (Эпоха 2), хищничество, LLM, GPU не входят в `v0.1a`/`v0.1b`.
+- `Polars`/`Parquet`/`DuckDB`/`pyarrow`/`pandas` **не входят в расчётное ядро `genesis.core`** (базовые зависимости: `numpy`, `numba`, `scipy`, `pyyaml`). Начиная с `v0.1b` (по [ADR-0001](../adr/0001-simulation-engine-and-technology-stack.md), условие `C4`), `Polars + Parquet (zstd)` и `DuckDB` разрешены строго в опциональной группе `genesis[analytics]` для хранения и анализа результатов серий (в `v0.1b` CSV остаётся форматом по умолчанию). Экономика (Эпоха 2), хищничество, LLM, GPU не входят в `v0.1a`/`v0.1b`.
 
 ---
 

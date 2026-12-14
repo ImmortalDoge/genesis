@@ -9,8 +9,8 @@
 - **Базовая модель и ветка:** `genesis-epoch1-v0.1a.2` (`schema_version = 1.2`, базовый коммит `master = 27287a6`, рабочая ветка `research/engine-evaluation`)
 - **Аппаратное окружение:** `AMD Ryzen 5 7500F 6-Core Processor` (6 физ. ядер / 12 потоков), `31.0 ГБ RAM`, `Linux 7.3.4-3-MANJARO x86_64 (glibc 2.44)`
 - **Версии ПО:** `Python 3.14.10`, `NumPy 2.5.5`, `Numba 0.68.1`, `SciPy 1.18.1`, `Mesa 3.5.4`, `Polars 2.2.0`, `DuckDB 2.0.1`, `SimPy 4.1.2`, `NetworkX 3.7`, `rustc 1.90.0`, `PyO3 0.28.3`, `rust-numpy 0.28.0`, `maturin 1.16.0`
-- **Сырые артефакты:** [comparative_benchmarks.json](../research/benchmarks/results/comparative_benchmarks.json), [comparative_benchmarks.csv](../research/benchmarks/results/comparative_benchmarks.csv), [p1a_plus_ablation.json](../research/benchmarks/results/p1a_plus_ablation.json), [core_v01a2_profile.json](../research/benchmarks/results/core_v01a2_profile.json), [correctness_verification.json](../research/benchmarks/results/correctness_verification.json), [analytics_and_graphs_bench.json](../research/benchmarks/results/analytics_and_graphs_bench.json)
-- **Команды воспроизведения:** см. [research/README.md](../research/README.md)
+- **Сырые артефакты:** [comparative_benchmarks.json](../../research/benchmarks/results/comparative_benchmarks.json), [comparative_benchmarks.csv](../../research/benchmarks/results/comparative_benchmarks.csv), [p1a_plus_ablation.json](../../research/benchmarks/results/p1a_plus_ablation.json), [core_v01a2_profile.json](../../research/benchmarks/results/core_v01a2_profile.json), [correctness_verification.json](../../research/benchmarks/results/correctness_verification.json), [analytics_and_graphs_bench.json](../../research/benchmarks/results/analytics_and_graphs_bench.json)
+- **Команды воспроизведения:** см. [research/README.md](../../research/README.md)
 
 ---
 
@@ -108,7 +108,7 @@
 
 ### 3.3. Контролируемая абляция `A0` vs `P1a+` (побитово совместимый) vs `A1` (`P1b`, выровненные окна, 95% ДИ)
 
-По замечаниям независимого ревью (`REV-01`, `REV-08`) выполнена абляция на выровненных окнах с нормировкой времени на одного живого агента ([bench_p1a_ablation.py](../research/benchmarks/bench_p1a_ablation.py), [p1a_plus_ablation.json](../research/benchmarks/results/p1a_plus_ablation.json)):
+По замечаниям независимого ревью (`REV-01`, `REV-08`) выполнена абляция на выровненных окнах с нормировкой времени на одного живого агента ([bench_p1a_ablation.py](../../research/benchmarks/bench_p1a_ablation.py), [p1a_plus_ablation.json](../../research/benchmarks/results/p1a_plus_ablation.json)):
 
 | Масштаб $N$ (окно, сиды) | `A0` (`v0.1a.2`, мкс/агент, 95% ДИ) | **`A1+` (`P1a+`, побитово = `A0`)** | `A1` (`P1b`, новый RNG) | **Вклад `P1a+` (`A0/A1+`)** | Маржинальный вклад `P1b` (`A1+/A1`) |
 |---|---:|---:|---:|---:|---:|
@@ -116,13 +116,13 @@
 | **`10 000`** (`30` тик., `5` сидов, $\bar{N}=13\,405.4$) | `2.087` `[2.074, 2.101]` | **`0.758`** `[0.754, 0.761]` | `0.619` `[0.576, 0.662]` | **`2.76×`** | `1.22×` |
 | **`100 000`** (`12` тик., `3` сида, $\bar{N}=168\,018.9$) | `2.197` `[2.189, 2.205]` | **`0.861`** `[0.845, 0.877]` | `0.678` `[0.672, 0.685]` | **`2.55×`** | `1.27×` |
 
-> Побитовое совпадение канонического `compute_state_hash` между `A0` и `A1+` (`P1a+`) подтверждено автотестом [test_p1a_plus_bitwise_equiv.py](../research/tests/test_p1a_plus_bitwise_equiv.py) (`10/10` пройдено: 5 сидов × 1 000 тиков × 2 пресета).
+> Побитовое совпадение канонического `compute_state_hash` между `A0` и `A1+` (`P1a+`) подтверждено автотестом [test_p1a_plus_bitwise_equiv.py](../../research/tests/test_p1a_plus_bitwise_equiv.py) (`10/10` пройдено: 5 сидов × 1 000 тиков × 2 пресета).
 
 ---
 
 ## 4. Дополнительные замеры: аналитика серий (с разделением формата и движка) и графы
 
-Данные из [analytics_and_graphs_bench.json](../research/benchmarks/results/analytics_and_graphs_bench.json) (`750 000` строк = `750` прогонов E1 × `1 000` тиков):
+Данные из [analytics_and_graphs_bench.json](../../research/benchmarks/results/analytics_and_graphs_bench.json) (`750 000` строк = `750` прогонов E1 × `1 000` тиков):
 
 | Задача | Реализация / формат | Измеренный результат | Сопоставление |
 |---|---|---|---|
@@ -141,7 +141,7 @@
 ### 5.1. Наблюдения (факты из замеров)
 1. **Основной выигрыш внутри Python+Numba даёт побитово-совместимый `P1a+` (`2.55×–2.76×` на агента), а переупорядочение RNG (`P1b`) добавляет лишь `1.22×–1.27×`:** итоговый `A1` быстрее `A0` в **2.42×–3.52×**, тогда как полный порт в Rust (`E`, `opt-level=3`, `lto="thin"`, без `target-cpu=native`) быстрее `A1` лишь на **5–27%** (`1.05×` на `1 000`, `1.27×` на `10 000`, `1.12×` на `100 000`, `1.08×` на `1 000 000`).
 2. **Базовая память после прогрева:** у `E` базовый `rss_after_warmup` ниже на `62 МБ` (`222 МБ` против `284 МБ` у `A1`), при этом сам прототип `E` всё ещё импортировал Numba на этапе `create_opt_state`, а чистое время холодного старта JIT в данном прогоне отдельно не замерялось (`REV-12`).
-3. **Mesa `3.5.4` (`B`) непригодна для целевых масштабов серийных экспериментов Genesis:** уже на `1 000` агентов `8.9` тик/с нарушают порог `≥ 15` тик/с из [epoch1-params.md](../epoch1-params.md). При этом высокое потребление RAM (`+2.22 ГБ` live / `6.37 ГБ` пик) и размер `pickle` (`373.5 МБ`) на `100 000` агентов частично обусловлены выбором `OrthogonalMooreGrid` (1.64 млн Python-объектов `Cell`).
+3. **Mesa `3.5.4` (`B`) непригодна для целевых масштабов серийных экспериментов Genesis:** уже на `1 000` агентов `8.9` тик/с нарушают порог `≥ 15` тик/с из [epoch1-params.md](../specs/epoch1-params.md). При этом высокое потребление RAM (`+2.22 ГБ` live / `6.37 ГБ` пик) и размер `pickle` (`373.5 МБ`) на `100 000` агентов частично обусловлены выбором `OrthogonalMooreGrid` (1.64 млн Python-объектов `Cell`).
 4. **Data-oriented Polars (`D`) не ускоряет ветвящуюся пространственную логику:** многопоточность Polars (`6T` vs `1T` на `100 000` агентов) дала всего `0.7%` прироста (`1 093.8 → 1 085.6 мс`), так как >85% времени `D` тратится на NumPy-сборку видимых клеток, а не на операции Polars (`REV-15`). При этом **формат `Parquet` (`D`) оказался самым быстрым и компактным для checkpoint** на больших масштабах (`2.49 с` save / `0.80 с` load / `96.7 МБ` на `1 000 000` агентов).
 
 ### 5.2. Ограничения бенчмарков (честная фиксация с учётом `REV-07`, `REV-08`, `REV-09`, `REV-12`)

@@ -1,6 +1,6 @@
 # 3. Матрица архитектурных альтернатив, научная корректность, риски и целевая архитектура
 
-> **Связанные материалы:** [01-core-audit.md](01-core-audit.md), [02-technology-radar-and-mesa-deep-dive.md](02-technology-radar-and-mesa-deep-dive.md), [07_12_26-engine_tech_stack_benchmarks.md](../../reports/07_12_26-engine_tech_stack_benchmarks.md), [ADR-0001](../adr/0001-simulation-engine-and-technology-stack.md).
+> **Связанные материалы:** [01-core-audit.md](01-core-audit.md), [02-technology-radar-and-mesa-deep-dive.md](02-technology-radar-and-mesa-deep-dive.md), [07_12_26-engine_tech_stack_benchmarks.md](../reports/07_12_26-engine_tech_stack_benchmarks.md), [ADR-0001](../adr/0001-simulation-engine-and-technology-stack.md).
 
 ---
 
@@ -29,7 +29,7 @@
 ## 3.2. Проверка научной корректности и разграничение гарантий (раздел 7 ТЗ)
 
 ### Автоматическая верификация прототипов и дополнения по итогам ревью (`REV-04`, `REV-05`, `REV-06`)
-Скрипт [verify_correctness.py](../../research/benchmarks/verify_correctness.py) ([correctness_verification.json](../../research/benchmarks/results/correctness_verification.json)) проверил все 6 вариантов по 7 базовым критериям на `120` тиках (`seed=42`) и перенаселении `200` агентов на `32×32`. По итогам независимого ревью ([07_12_26-adr0001_independent_review.md](../../reports/07_12_26-adr0001_independent_review.md)) верификация дополнена двумя критически важными проверками:
+Скрипт [verify_correctness.py](../../research/benchmarks/verify_correctness.py) ([correctness_verification.json](../../research/benchmarks/results/correctness_verification.json)) проверил все 6 вариантов по 7 базовым критериям на `120` тиках (`seed=42`) и перенаселении `200` агентов на `32×32`. По итогам независимого ревью ([07_12_26-adr0001_independent_review.md](../reports/07_12_26-adr0001_independent_review.md)) верификация дополнена двумя критически важными проверками:
 - **Побитовая SHA-256 эквивалентность `P1a+` с `v0.1a.2` (`REV-04`):** автотест [test_p1a_plus_bitwise_equiv.py](../../research/tests/test_p1a_plus_bitwise_equiv.py) прошёл **`10/10`** — канонический `compute_state_hash` (`food`, `k_eff`, `r_eff`, `agent_count`, все массивы пула, `free_slots[:n_free]`, `rng_states`, `FoodLedger`, `EnergyLedger`) совпадает побитово на **5 сидах (`1, 2, 3, 42, 100`) × 1 000 тиков × 2 пресетах (`two_oases`, `north_south_gradient`)**.
 - **Многосидовая проверка `A0` vs `A1` (`REV-06`):** первичная проверка на 12 сидах без статкритерия была недостаточной; независимая проверка на **100 сидах × 300 тиков** (`two_oases`) не выявила статистических различий (`Mann–Whitney U` и `Kolmogorov–Smirnov` $p \ge 0.21$ по численности, `vision`, `storage`, `mobility` и среднему поколению). Для любых будущих семантических правок (`v0.2`) вводится обязательный TOST-тест с предзаданными границами эквивалентности `±Δ_eq`, а для внедрения `P1a+` в `src/genesis/` — расширенная 5-пунктовая матрица тестов ([ADR-0001 §3.3](../adr/0001-simulation-engine-and-technology-stack.md#33-обязательная-матрица-тестов-перед-внедрением-p1ap1a-в-srcgenesis-c3)).
 

@@ -12,7 +12,7 @@
 
 ## 1. Состав прототипов в `master` (`research/prototypes/`)
 
-Все прототипы реализуют единый контракт [`SimulationPrototype`](prototypes/common.py) и эквивалентную предметную модель Эпохи 1 (`v0.1a.2`, см. [SIMULATION_REFERENCE.md](../SIMULATION_REFERENCE.md)):
+Все прототипы реализуют единый контракт [`SimulationPrototype`](prototypes/common.py) и эквивалентную предметную модель Эпохи 1 (`v0.1a.2`, см. [SIMULATION_REFERENCE.md](../docs/SIMULATION_REFERENCE.md)):
 
 | Код | Модуль | Архитектура и статус по ADR-0001 |
 |---|---|---|

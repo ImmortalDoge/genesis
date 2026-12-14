@@ -2,8 +2,8 @@
 
 > **Дата прогона:** 12.12.2026  
 > **Ветка / база:** `feat/eng09-duckdb-trial` (от `main@ddf61ba`, `genesis-epoch1-v0.1b` + `ENG-05`)  
-> **Окружение TRIAL:** изолированное `/tmp/genesis-analytics-venv` (`polars 2.2.0`, `duckdb 2.0.1` LTS, `scipy 1.18.1`); базовый `.venv` проекта остаётся строго минимальным без `polars`/`duckdb` (политика `C4` [ADR-0001](../docs/adr/0001-simulation-engine-and-technology-stack.md)).  
-> **Скрипт воспроизведения:** [research/eng09_duckdb_trial.py](../research/eng09_duckdb_trial.py)  
+> **Окружение TRIAL:** изолированное `/tmp/genesis-analytics-venv` (`polars 2.2.0`, `duckdb 2.0.1` LTS, `scipy 1.18.1`); базовый `.venv` проекта остаётся строго минимальным без `polars`/`duckdb` (политика `C4` [ADR-0001](../adr/0001-simulation-engine-and-technology-stack.md)).  
+> **Скрипт воспроизведения:** [research/eng09_duckdb_trial.py](../../research/eng09_duckdb_trial.py)  
 > **Сырые результаты:** `runs/eng09_duckdb_trial/eng09_trial_results.json` (в `.gitignore`).
 
 ---
@@ -14,7 +14,7 @@
 2. **Итог по `DuckDB` (`TRIAL → ADOPT` строго в опциональном `genesis[analytics]`):**
    - Все 4 реальных кросс-серийных SQL-запроса (glob по сериям потепления/похолодания, сезонный анализ `10 000` покадровых строк, оконная функция `RANK()` по островной дивергенции и кросс-табличный `JOIN` сводки с траекториями) отработали за **`9.5–12.0 мс`** (через свежий `connect(":memory:")`).
    - На архиве из **`200 000` строк** (`3.44 МБ` Parquet vs `40.38 МБ` CSV — сжатие **`11.74×`**) DuckDB с переиспользованием соединения (`duckdb_session()`) даёт **`2.53 мс`** (против **`1.73 мс`** у `Polars scan_parquet`, `7.38 мс` у `Polars scan_csv` и **`619.86 мс`** у Python `csv.DictReader` — ускорение **`245×`** к Python CSV!).
-   - Добавлен переиспользуемый контекст-менеджер `duckdb_session()` в [src/genesis/analytics.py](../src/genesis/analytics.py) (устраняет накладные расходы `~8.8 мс` на создание нового соединения на каждый запрос) и тонкая CLI-команда `genesis query "<SQL>" [--format table|json|csv]`.
+   - Добавлен переиспользуемый контекст-менеджер `duckdb_session()` в [src/genesis/analytics.py](../../src/genesis/analytics.py) (устраняет накладные расходы `~8.8 мс` на создание нового соединения на каждый запрос) и тонкая CLI-команда `genesis query "<SQL>" [--format table|json|csv]`.
 3. **Итог по `scipy.sparse` CSR (для `v0.2` / Эпохи 2):**
    - Даже на **`50 000` агентов** (`300 000` рёбер торгового графа и `100 000` рёбер родословной) матрица CSR занимает всего **`3.62 МБ` / `1.31 МБ`** RAM, строится за **`3.65 мс`**, умножение `CSR @ vec` занимает **`0.345 мс`**, поиск связных компонент (`csgraph.connected_components`) — **`2.66 мс`**, а `100` запросов BFS по предкам родословной (для локального IBD) — **`0.791 мс`** (`~7.9 мкс`/пара).
    - **Вердикт:** `scipy.sparse` CSR + `csgraph` (уже в базовых зависимостях ядра!) полностью закрывают горячий цикл графов в `v0.2` и Эпохе 2 без добавления обязательного `NetworkX` в ядро.

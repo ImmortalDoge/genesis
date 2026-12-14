@@ -1,4 +1,4 @@
-"""Scientific figure generators for Genesis reports (saved to reports/figures/)."""
+"""Scientific figure generators for Genesis reports (saved to docs/reports/figures/)."""
 
 from __future__ import annotations
 
