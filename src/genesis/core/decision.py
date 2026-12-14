@@ -698,8 +698,9 @@ def evaluate_agent_decision_v2(
             cur_h = int(heading_arr[slot])
             cand_dir = -1
             used_heading = False
-            if p.pheromones_enabled:
-                # Trail-biased EXPLORE over feasible neighbors (§4.1)
+            if p.geometry_octile or p.pheromones_enabled:
+                # Unified weighted EXPLORE over feasible neighbors (eliminates zero-trail confound
+                # between pheromones.enabled=True and False while keeping chebyshev_legacy TOST exact)
                 w_arr = np.empty(8, dtype=np.float64)
                 sum_wh = 0.0
                 if cur_h >= 0:
@@ -722,16 +723,19 @@ def evaluate_agent_decision_v2(
                         w_arr[i_f] = 1.0
 
                 tot_w = 0.0
+                last_nz_dir = -1
                 for i_f in range(n_feasible):
                     if w_arr[i_f] <= 0.0:
                         continue
                     df = int(feasible_dirs[i_f])
-                    t_nb = trail[ay + int(DY_8[df]), ax + int(DX_8[df])]
-                    t_boost = 1.0
-                    if t_nb > 0.0 and p.beta_trail > 0.0:
-                        t_boost += p.beta_trail * g_soc * (math.log(1.0 + t_nb) / p.log_1_plus_tmax)
-                    w_arr[i_f] *= t_boost
+                    if p.pheromones_enabled and p.beta_trail > 0.0:
+                        t_nb = trail[ay + int(DY_8[df]), ax + int(DX_8[df])]
+                        if t_nb > 0.0:
+                            w_arr[i_f] *= 1.0 + p.beta_trail * g_soc * (
+                                math.log(1.0 + t_nb) / p.log_1_plus_tmax
+                            )
                     tot_w += w_arr[i_f]
+                    last_nz_dir = df
 
                 if tot_w > 0.0:
                     u_draw = agent_uniform(p.sim_seed_u64, u_tick, aid_u64, PURPOSE_EXPLORE_HEADING) * tot_w
@@ -740,9 +744,11 @@ def evaluate_agent_decision_v2(
                         if w_arr[i_f] <= 0.0:
                             continue
                         acc += w_arr[i_f]
-                        if u_draw <= acc or i_f == n_feasible - 1:
+                        if u_draw <= acc:
                             cand_dir = int(feasible_dirs[i_f])
                             break
+                    if cand_dir < 0:
+                        cand_dir = last_nz_dir
                 if cand_dir < 0:
                     pick = int(
                         agent_u64(p.sim_seed_u64, u_tick, aid_u64, PURPOSE_EXPLORE_FALLBACK)
@@ -850,7 +856,7 @@ def evaluate_agent_decision_v2(
 
             best_u_sh = 0.0
             n_sh_ties = 0
-            sh_ties = np.empty(64, dtype=np.int32)
+            sh_ties = np.empty(256, dtype=np.int32)
 
             for step_idx in range(-1, 8):
                 if step_idx == -1:
@@ -902,7 +908,7 @@ def evaluate_agent_decision_v2(
                                                 best_u_sh = u_cand
                                                 sh_ties[0] = np.int32(b_slot)
                                                 n_sh_ties = 1
-                                            elif abs(u_cand - best_u_sh) <= 1e-12 and n_sh_ties < 64:
+                                            elif abs(u_cand - best_u_sh) <= 1e-12 and n_sh_ties < 256:
                                                 sh_ties[n_sh_ties] = np.int32(b_slot)
                                                 n_sh_ties += 1
                     b_slot = int(agent_next[b_slot])
@@ -966,6 +972,19 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
     nb_cost = np.empty(8, dtype=np.float64)
     feasible_dirs = np.empty(8, dtype=np.int8)
     tied_dirs = np.empty(8, dtype=np.int8)
+    # Build fresh temporary spatial index & IBD scratch buffers without mutating WorldState
+    local_cell_head = np.full(state.height * state.width, -1, dtype=np.int32)
+    local_agent_next = np.full(state.cap, -1, dtype=np.int32)
+    alive_slots = np.flatnonzero(state.alive).astype(np.int32)
+    if alive_slots.size > 1:
+        alive_slots = alive_slots[np.argsort(state.agent_id[alive_slots], kind="mergesort")]
+    for s_i in alive_slots:
+        si = int(s_i)
+        cidx = int(state.y[si]) * state.width + int(state.x[si])
+        local_agent_next[si] = local_cell_head[cidx]
+        local_cell_head[cidx] = np.int32(si)
+    local_ibd_nodes = np.empty_like(state.ibd_nodes)
+    local_ibd_phi = np.empty_like(state.ibd_phi)
     (
         action,
         move_dir,
@@ -995,13 +1014,13 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
         state.max_density,
         state.move_cost_mult,
         state.trail,
-        state.cell_head,
-        state.agent_next,
+        local_cell_head,
+        local_agent_next,
         state.ped_parent_a,
         state.ped_parent_b,
         state.ped_f,
-        state.ibd_nodes,
-        state.ibd_phi,
+        local_ibd_nodes,
+        local_ibd_phi,
         state.agent_id,
         state.alive,
         state.x,

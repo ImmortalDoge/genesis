@@ -618,6 +618,22 @@ def _step_agents_kernel(
                 move_burn += cost
             agent_count[ay, ax] -= 1
             agent_count[ny, nx] += 1
+            # Keep O(N) cell linked-list synchronized during Phase 5 so ACTION_SHARE sees movers live
+            old_cidx = ay * width + ax
+            prev_s = -1
+            cur_s = int(cell_head[old_cidx])
+            while cur_s >= 0:
+                if cur_s == slot:
+                    if prev_s < 0:
+                        cell_head[old_cidx] = agent_next[slot]
+                    else:
+                        agent_next[prev_s] = agent_next[slot]
+                    break
+                prev_s = cur_s
+                cur_s = int(agent_next[cur_s])
+            new_cidx = ny * width + nx
+            agent_next[slot] = cell_head[new_cidx]
+            cell_head[new_cidx] = np.int32(slot)
             x[slot] = np.int16(nx)
             y[slot] = np.int16(ny)
             heading[slot] = np.int8(move_dir)
@@ -897,6 +913,9 @@ def _step_agents_kernel(
                 # Since cid strictly increases, appending keeps alive_by_id[:n_alive] sorted by id!
                 alive_by_id[n_alive] = np.int32(c_slot)
                 agent_count[by, bx] += 1
+                bcidx = by * width + bx
+                agent_next[c_slot] = cell_head[bcidx]
+                cell_head[bcidx] = np.int32(c_slot)
                 n_alive += 1
                 births += 1
                 last_action[slot] = ACTION_REPRODUCE

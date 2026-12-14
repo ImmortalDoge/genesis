@@ -32,24 +32,50 @@ def _worker_e11(args: tuple[bool, bool, int, int]) -> dict[str, Any]:
         sim_seed=seed,
         horizon=horizon,
         map=MapConfig(width=64, height=64, mode="preset", preset="two_oases"),
-        aging=AgingConfig(mode="three_phase", post_repro_age=80, compensator_enabled=comp_on),
+        aging=AgingConfig(mode="three_phase", compensator_enabled=comp_on),
         kin_altruism=KinAltruismConfig(enabled=True),
         pheromones=PheromoneConfig(enabled=phero_on),
     )
     st = create_initial_state(cfg)
     ev = EventEngine(cfg.events, st.width, st.height)
     p = build_kernel_params(cfg)
+    mat_age = int(cfg.lifecycle.maturity_age)
+    cohort_cutoff_tick = horizon - mat_age
 
     total_births = 0
     total_shares = 0
-    juv_starv_proxy = 0
+    cohort_born: set[int] = set()
+    cohort_matured: set[int] = set()
     for _ in range(horizon):
         ts = step(st, event_engine=ev, params=p)
         total_births += ts.births
         total_shares += ts.share_events
-        juv_starv_proxy += ts.deaths_starvation + ts.deaths_load
         if ts.n_alive == 0:
             break
+        cur_t = int(st.tick)
+        slots = st.alive_by_id[: st.n_alive]
+        if cur_t <= cohort_cutoff_tick and ts.births > 0:
+            idx = st.n_alive - 1
+            while idx >= 0:
+                s_i = int(slots[idx])
+                if int(st.birth_tick[s_i]) != cur_t:
+                    break
+                cohort_born.add(int(st.agent_id[s_i]))
+                idx -= 1
+        if cohort_born:
+            ages = st.age[slots]
+            matured_mask = ages == mat_age
+            if np.any(matured_mask):
+                for aid_m in st.agent_id[slots[matured_mask]]:
+                    aid_i = int(aid_m)
+                    if aid_i in cohort_born:
+                        cohort_matured.add(aid_i)
+
+    juv_surv = (
+        float(len(cohort_matured)) / float(len(cohort_born))
+        if cohort_born
+        else float("nan")
+    )
 
     if st.n_alive > 0:
         am = st.alive
@@ -57,7 +83,7 @@ def _worker_e11(args: tuple[bool, bool, int, int]) -> dict[str, Any]:
         mean_soc = float(np.mean(g[:, GENE_SOCIALITY]))
         mean_n0 = float(np.mean(g[:, GENE_NEUTRAL_0]))
         mean_n1 = float(np.mean(g[:, GENE_NEUTRAL_1]))
-        juv_frac = float(np.mean(st.age[am] < cfg.lifecycle.maturity_age))
+        juv_frac = float(np.mean(st.age[am] < mat_age))
     else:
         mean_soc = mean_n0 = mean_n1 = juv_frac = float("nan")
 
@@ -68,6 +94,8 @@ def _worker_e11(args: tuple[bool, bool, int, int]) -> dict[str, Any]:
         "final_pop": int(st.n_alive),
         "total_births": total_births,
         "total_shares": total_shares,
+        "juvenile_cohort_n": len(cohort_born),
+        "juvenile_survival_rate": None if np.isnan(juv_surv) else round(juv_surv, 5),
         "juvenile_frac_final": None if np.isnan(juv_frac) else round(juv_frac, 4),
         "mean_sociality": None if np.isnan(mean_soc) else round(mean_soc, 5),
         "mean_neutral_0": None if np.isnan(mean_n0) else round(mean_n0, 5),
@@ -120,10 +148,12 @@ def run_e11_aging_grandmother(
             ]
             return paired_wilcoxon_summary(diffs)
 
+        w_juv = _paired("juvenile_survival_rate")
         w_soc = _paired("mean_sociality")
         w_sh = _paired("total_shares")
         w_pop = _paired("final_pop")
         slices[sl_name] = {
+            "juvenile_survival_rate": w_juv,
             "mean_sociality": w_soc,
             "total_shares": w_sh,
             "final_pop": w_pop,
@@ -134,7 +164,12 @@ def run_e11_aging_grandmother(
                 np.array([r["mean_neutral_1"] for r in on_r if r["mean_neutral_1"] is not None])
             ),
         }
-        for mname, w in (("mean_sociality", w_soc), ("total_shares", w_sh), ("final_pop", w_pop)):
+        for mname, w in (
+            ("juvenile_survival_rate", w_juv),
+            ("mean_sociality", w_soc),
+            ("total_shares", w_sh),
+            ("final_pop", w_pop),
+        ):
             p_keys.append((sl_name, mname))
             p_vals.append(float(w["p_raw"]) if w.get("p_raw") is not None else 1.0)
 

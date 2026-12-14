@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 
@@ -11,6 +12,7 @@ from genesis.config import (
     GeneticsConfig,
     GeometryConfig,
     KinAltruismConfig,
+    LifecycleConfig,
     MapConfig,
     PheromoneConfig,
     PopulationConfig,
@@ -18,7 +20,7 @@ from genesis.config import (
     SimConfig,
 )
 from genesis.core.decision import explain_agent_decision, harvest_mult_from_age
-from genesis.core.engine import step
+from genesis.core.engine import run, step
 from genesis.core.genetics import GENE_MOBILITY, GENE_SOCIALITY, GENE_STORAGE, NUM_GENES
 from genesis.core.state import (
     ACTION_NONE,
@@ -178,6 +180,7 @@ def test_three_phase_aging_harvest_curve_and_elder_metabolism_and_experience() -
         sim_seed=19,
         map=MapConfig(width=12, height=12, preset="uniform_control"),
         genetics=GeneticsConfig(inbreeding_effect_mode="off", conv_eff=1.0),
+        lifecycle=LifecycleConfig(maturity_age=20, senescence_age=80, hard_max_age=150),
         aging=AgingConfig(
             mode="three_phase",
             post_repro_age=80,
@@ -228,3 +231,84 @@ def test_three_phase_aging_harvest_curve_and_elder_metabolism_and_experience() -
     # Elder +25% trail deposit on foraging (0.40 * 1.25 = 0.50 vs 0.40)
     assert math.isclose(results["adult"][2], 0.40, rel_tol=1e-9)
     assert math.isclose(results["elder"][2], 0.50, rel_tol=1e-9)
+
+
+def test_explain_agent_decision_works_after_snapshot_load(tmp_path: Path) -> None:
+    """Regression test (P1-3): explain_agent_decision finds ACTION_SHARE even after load_snapshot (empty cell_head)."""
+    from genesis.storage import load_snapshot, save_snapshot
+
+    cfg = SimConfig(
+        sim_seed=11,
+        activation_order="id",
+        geometry=GeometryConfig(mode="octile_sqrt2", no_corner_cutting=True),
+        map=MapConfig(width=12, height=12, preset="uniform_control"),
+        genetics=GeneticsConfig(inbreeding_effect_mode="off"),
+        aging=AgingConfig(mode="three_phase", post_repro_age=80, compensator_enabled=True),
+        kin_altruism=KinAltruismConfig(enabled=True),
+        pheromones=PheromoneConfig(enabled=False),
+        reproduction=ReproductionConfig(mode="asexual"),
+        population=PopulationConfig(initial_count=0, pool_capacity=32),
+    )
+    st = create_initial_state(cfg)
+    st.food[:, :] = 0.0
+    st.k_base[:, :] = 0.0
+    st.r_base[:, :] = 0.0
+    st.ped_parent_a[2] = 0
+    st.ped_parent_b[2] = 1
+    s_gma = _add_agent(st, 0, 5, 5, energy=16.0, age=84, g_storage=0.375, g_sociality=0.5)
+    _add_agent(st, 4, 5, 5, energy=4.0, age=10, g_storage=0.375, g_sociality=0.5, pa=2, pb=3)
+    st.next_agent_id = 5
+    rebuild_bookkeeping(st)
+
+    snap = tmp_path / "share_snap"
+    save_snapshot(st, snap)
+    loaded = load_snapshot(snap)
+    assert int(np.sum(loaded.cell_head >= 0)) == 0  # cell_head not serialized
+
+    info = explain_agent_decision(loaded, s_gma)
+    assert info["u_share"] > 0.0
+    assert info["action"] == "SHARE"
+    assert info["share_target_id"] == 4
+    assert int(np.sum(loaded.cell_head >= 0)) == 0  # read-only: did not mutate state
+
+
+def test_summarize_demographics_includes_deaths_load() -> None:
+    """Regression test (P1-1): _summarize_demographics includes deaths_load in total_deaths & mean_age_at_death."""
+    from genesis.experiments.stats import _summarize_demographics
+
+    cfg = SimConfig(sim_seed=42, horizon=80)
+    st = create_initial_state(cfg)
+    hist = run(st, 80)
+    tot_s = sum(h.deaths_starvation for h in hist)
+    tot_a = sum(h.deaths_age for h in hist)
+    tot_l = sum(h.deaths_load for h in hist)
+    tot_da = sum(h.death_age_sum for h in hist)
+    assert tot_l > 0
+
+    dem = _summarize_demographics(hist, 80)
+    assert dem["total_deaths"] == tot_s + tot_a + tot_l
+    assert dem["load_death_share"] is not None and dem["load_death_share"] > 0.0
+    assert math.isclose(dem["mean_age_at_death"], tot_da / (tot_s + tot_a + tot_l), abs_tol=0.02)
+
+
+def test_v02_defaults_multi_winter_viability_and_cell_head_sync() -> None:
+    """Regression test (P0-2 & P1-3): default v0.2 survives 400 ticks (4 winters) with exact cell_head sync."""
+    for preset in ("uniform_control", "two_oases", "north_south_gradient"):
+        cfg = SimConfig(
+            sim_seed=0,
+            horizon=400,
+            map=MapConfig(width=64, height=64, mode="preset", preset=preset),
+        )
+        st = create_initial_state(cfg)
+        hist = run(st, 400, stop_on_extinction=True)
+        assert st.n_alive > 20, f"Preset {preset} collapsed under v0.2 defaults: n_alive={st.n_alive}"
+        assert sum(h.births for h in hist) > 100
+        # Verify incremental Phase 5 cell_head/agent_next stays 100% synchronized with live agents
+        ll_cnt = 0
+        for head in st.cell_head:
+            cur = int(head)
+            while cur >= 0:
+                assert st.alive[cur]
+                ll_cnt += 1
+                cur = int(st.agent_next[cur])
+        assert ll_cnt == st.n_alive

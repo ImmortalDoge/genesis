@@ -204,3 +204,36 @@ def test_road_discount_reduces_move_burn_and_explore_does_not_deposit_trail() ->
     res_ex = step(st_ex)
     assert res_ex.act_move == 1
     assert float(np.sum(st_ex.trail)) == 0.0
+
+
+def test_zero_effect_pheromones_matches_disabled_bitwise() -> None:
+    """Regression test (P1-2): pheromones.enabled=True with zero deposits/weights is bitwise identical to disabled."""
+    from genesis.core.engine import run
+    from genesis.core.state import compute_state_hash
+
+    cfg_off = SimConfig(
+        sim_seed=3,
+        horizon=120,
+        map=MapConfig(width=32, height=32, mode="preset", preset="uniform_control"),
+        pheromones=PheromoneConfig(enabled=False),
+        population=PopulationConfig(initial_count=80, pool_capacity=2000),
+    )
+    cfg_zero = SimConfig(
+        sim_seed=3,
+        horizon=120,
+        map=MapConfig(width=32, height=32, mode="preset", preset="uniform_control"),
+        pheromones=PheromoneConfig(
+            enabled=True,
+            q_forage=0.0,
+            q_move=0.0,
+            w_trail=0.0,
+            beta_trail=0.0,
+            road_discount=0.0,
+        ),
+        population=PopulationConfig(initial_count=80, pool_capacity=2000),
+    )
+    s_off = create_initial_state(cfg_off)
+    s_zero = create_initial_state(cfg_zero)
+    run(s_off, 120)
+    run(s_zero, 120)
+    assert compute_state_hash(s_off) == compute_state_hash(s_zero)

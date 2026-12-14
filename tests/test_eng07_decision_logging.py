@@ -229,7 +229,9 @@ def test_eng07_terminal_deaths_and_repro_fallback() -> None:
     state.food[:, :] = 0.0
 
     _, aid_starv = _place_agent(state, x=4, y=4, energy=0.10, age=10)
-    _, aid_old = _place_agent(state, x=10, y=10, energy=20.0, age=149)  # age becomes 150 == hard_max_age
+    _, aid_old = _place_agent(
+        state, x=10, y=10, energy=20.0, age=cfg.lifecycle.hard_max_age - 1
+    )  # age becomes hard_max_age
 
     tracker = DecisionTracker(tracked_ids=[aid_starv, aid_old], mode_label="ids")
     step(state, decision_tracker=tracker)

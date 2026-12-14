@@ -192,7 +192,8 @@ def _summarize_demographics(hist: list[Any], horizon: int) -> dict[str, Any]:
     tot_births = sum(h.births for h in hist)
     tot_starv = sum(h.deaths_starvation for h in hist)
     tot_age = sum(h.deaths_age for h in hist)
-    tot_deaths = tot_starv + tot_age
+    tot_load = sum(getattr(h, "deaths_load", 0) for h in hist)
+    tot_deaths = tot_starv + tot_age + tot_load
     tot_death_age = sum(h.death_age_sum for h in hist)
     final_gen = hist[-1].mean_generation if hist else 0.0
     return {
@@ -200,6 +201,7 @@ def _summarize_demographics(hist: list[Any], horizon: int) -> dict[str, Any]:
         "total_deaths": tot_deaths,
         "starvation_death_share": round(tot_starv / tot_deaths, 4) if tot_deaths > 0 else None,
         "age_death_share": round(tot_age / tot_deaths, 4) if tot_deaths > 0 else None,
+        "load_death_share": round(tot_load / tot_deaths, 4) if tot_deaths > 0 else None,
         "mean_age_at_death": round(tot_death_age / tot_deaths, 2) if tot_deaths > 0 else None,
         "final_mean_generation": round(final_gen, 2),
         "mean_generation_time_ticks": round(horizon / final_gen, 2) if final_gen > 0 else None,

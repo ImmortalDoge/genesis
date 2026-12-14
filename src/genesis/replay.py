@@ -1,4 +1,4 @@
-"""Compact offline binary replay format (GNS1/GNR1/GNF1 + ENG-07 GND1/JSONL) for Genesis v0.1c."""
+"""Compact offline binary replay format (GNS2/GNR2/GNF2 + ENG-07 GND2/JSONL) for Genesis v0.2."""
 
 from __future__ import annotations
 
@@ -131,7 +131,7 @@ def check_large_replay_guard(
 
 
 def encode_static_bytes(state: WorldState) -> bytes:
-    """Encode static map layers into Little-Endian GNS1 binary format."""
+    """Encode static map layers into Little-Endian GNS2 binary format."""
     h, w = int(state.height), int(state.width)
     parts: list[bytes] = [
         struct.pack("<4sHHII", STATIC_MAGIC, STATIC_VERSION, 0, w, h),
@@ -153,15 +153,15 @@ def encode_static_bytes(state: WorldState) -> bytes:
 
 
 def decode_static_bytes(raw: bytes | memoryview) -> dict[str, Any]:
-    """Decode Little-Endian GNS1 binary bytes into 2D numpy arrays."""
+    """Decode Little-Endian GNS2 binary bytes into 2D numpy arrays."""
     mv = memoryview(raw)
     if len(mv) < 16:
-        raise IncompatibleReplayError("Invalid GNS1 payload: shorter than 16 bytes.")
+        raise IncompatibleReplayError("Invalid GNS2 payload: shorter than 16 bytes.")
     magic, ver, _flags, w, h = struct.unpack_from("<4sHHII", mv, 0)
     if magic != STATIC_MAGIC:
         raise IncompatibleReplayError(f"Invalid static magic {magic!r}, expected {STATIC_MAGIC!r}.")
     if ver != STATIC_VERSION:
-        raise IncompatibleReplayError(f"Unsupported GNS1 version {ver}, expected {STATIC_VERSION}.")
+        raise IncompatibleReplayError(f"Unsupported GNS2 version {ver}, expected {STATIC_VERSION}.")
 
     c = w * h
     off = 16
@@ -179,10 +179,10 @@ def decode_static_bytes(raw: bytes | memoryview) -> dict[str, Any]:
     )
     for name, dt in specs:
         if off % dt.itemsize != 0:
-            raise IncompatibleReplayError(f"Unaligned GNS1 offset {off} for {name!r}.")
+            raise IncompatibleReplayError(f"Unaligned GNS2 offset {off} for {name!r}.")
         nbytes = c * dt.itemsize
         if off + nbytes > len(mv):
-            raise IncompatibleReplayError(f"Truncated GNS1 payload at {name!r}.")
+            raise IncompatibleReplayError(f"Truncated GNS2 payload at {name!r}.")
         arr = np.frombuffer(mv[off : off + nbytes], dtype=dt).reshape((h, w)).copy()
         out[name] = arr
         off += nbytes
@@ -465,7 +465,7 @@ def _frame_body_size(c: int, n_alive: int, fflags: int) -> int:
 
 
 class ReplayRecorder:
-    """Streams compact replay frames to a temporary spool and writes GNS1/GNR1/GNF1 + ENG-07 on close()."""
+    """Streams compact replay frames to a temporary spool and writes GNS2/GNR2/GNF2 + ENG-07 GND2 on close()."""
 
     def __init__(
         self,
@@ -762,7 +762,7 @@ class ReplayRecorder:
         self._frame_metas.append((tick, n_alive, fflags, ev_mask, season_s_t))
 
     def close(self, state: WorldState | None = None, event_engine: EventEngine | None = None) -> dict[str, Any]:
-        """Finalize spool, remap agent_id -> sorted roster_idx, write GNR1/GNF1/ENG-07 & replay_meta.json."""
+        """Finalize spool, remap agent_id -> sorted roster_idx, write GNR2/GNF2/ENG-07 & replay_meta.json."""
         if self._closed:
             meta_path = self.replay_dir / "replay_meta.json"
             with open(meta_path, "r", encoding="utf-8") as f:
@@ -776,7 +776,7 @@ class ReplayRecorder:
         self._spool_fh.close()
 
         try:
-            # 1. Write sorted roster.bin.gz (GNR1)
+            # 1. Write sorted roster.bin.gz (GNR2)
             sorted_aids, roster_raw = encode_roster_bytes(self._roster_rows)
             with gzip.open(self.replay_dir / "roster.bin.gz", "wb", compresslevel=GZIP_COMPRESSLEVEL) as f:
                 f.write(roster_raw)
@@ -967,7 +967,7 @@ class ReplayRecorder:
 
 
 class ReplayReader:
-    """Python reader & validator for compact Genesis v0.1c replay directories."""
+    """Python reader & validator for compact Genesis v0.2 replay directories."""
 
     def __init__(self, run_dir: str | Path) -> None:
         self.run_dir = Path(run_dir)

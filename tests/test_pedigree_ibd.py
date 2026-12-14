@@ -184,3 +184,48 @@ def test_pedigree_snapshot_roundtrip_and_csr_export(tmp_path: Path) -> None:
     in_deg = np.asarray(csr.sum(axis=0)).ravel()
     assert np.all(in_deg[: cfg.population.initial_count] == 0)
     assert np.all(in_deg[cfg.population.initial_count :] == 2)
+
+
+def test_pedigree_ibd_preserves_cached_ped_f_on_depth_truncation_and_pruning() -> None:
+    """Regression test (P0-3): cached ped_f must not be overwritten when ancestors of (pa, pb) are truncated/pruned."""
+    pa, pb, pf, nodes, phi = _make_ped(cap=64)
+
+    # Founders 0, 1 -> full sibs 2=(0,1), 3=(0,1) -> inbred common ancestor C=4=(2,3) with F_4 = 0.25
+    assert _add_sexual(2, 0, 1, pa, pb, pf, nodes, phi) == 0.0
+    assert _add_sexual(3, 0, 1, pa, pb, pf, nodes, phi) == 0.0
+    assert math.isclose(_add_sexual(4, 2, 3, pa, pb, pf, nodes, phi), 0.25, abs_tol=1e-12)
+
+    # Children of C=4 with unrelated founders 5, 6 -> half-sibs 9=(4,5), 10=(4,6)
+    _add_sexual(9, 4, 5, pa, pb, pf, nodes, phi)
+    _add_sexual(10, 4, 6, pa, pb, pf, nodes, phi)
+    # Grandchildren of C=4 (first cousins via inbred grandparent 4): 11=(9,7), 12=(10,8)
+    _add_sexual(11, 9, 7, pa, pb, pf, nodes, phi)
+    _add_sexual(12, 10, 8, pa, pb, pf, nodes, phi)
+
+    # Exact phi(11, 12) = (1/4)^2 * phi(4, 4) = (1/16) * 0.5 * (1 + 0.25) = 0.0390625
+    # At depth=3 (used by ACTION_SHARE), parents 2,3 of C=4 are at depth 3 while founders 0,1 are at depth 4!
+    f_d3, r_d3 = compute_coancestry_njit(11, 12, pa, pb, pf, 3, nodes, phi)
+    assert math.isclose(f_d3, 0.0390625, abs_tol=1e-12)
+    assert math.isclose(r_d3, 0.078125, abs_tol=1e-12)
+
+    # At depth=5: great-great-grandchildren (depth 4 from C=4 -> parents 2,3 at depth 5, founders 0,1 at depth 6)
+    _add_sexual(13, 11, 20, pa, pb, pf, nodes, phi)
+    _add_sexual(14, 12, 21, pa, pb, pf, nodes, phi)
+    _add_sexual(15, 13, 22, pa, pb, pf, nodes, phi)
+    _add_sexual(16, 14, 23, pa, pb, pf, nodes, phi)
+    f_d5, _ = compute_coancestry_njit(15, 16, pa, pb, pf, 5, nodes, phi)
+    expected_deep = (0.5**4) * (0.5**4) * 0.5 * (1.0 + 0.25)
+    assert math.isclose(f_d5, expected_deep, rel_tol=1e-9, abs_tol=1e-12)
+
+    # Wright r denominator must preserve cached F_a when id_a is inbred via a non-shared branch
+    # 30 = child of inbred C=4 and unrelated 25 -> F_30 = 0
+    # 31 = child of full-sibs (2, 3) -> F_31 = 0.25; compare 31 with 32=(2, 26) -> share 2 (and 0,1 at depth 2)
+    # Build id_a=40 inbred via (35,36) who share founder 34 (NOT shared with id_b=41) AND also share 2 via 41
+    _add_sexual(35, 2, 34, pa, pb, pf, nodes, phi)
+    _add_sexual(36, 2, 34, pa, pb, pf, nodes, phi)
+    f_40 = _add_sexual(40, 35, 36, pa, pb, pf, nodes, phi)  # F_40 = 0.25 (via both 2 and 34)
+    assert math.isclose(f_40, 0.25, abs_tol=1e-12)
+    _add_sexual(41, 2, 39, pa, pb, pf, nodes, phi)  # shares ONLY 2 (and 0,1) with 40, NOT 34!
+    phi_40_41, r_40_41 = compute_coancestry_njit(40, 41, pa, pb, pf, 5, nodes, phi)
+    expected_r = 2.0 * phi_40_41 / math.sqrt((1.0 + 0.25) * 1.0)
+    assert math.isclose(r_40_41, expected_r, rel_tol=1e-9, abs_tol=1e-12)

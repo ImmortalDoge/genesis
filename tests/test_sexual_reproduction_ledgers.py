@@ -174,6 +174,7 @@ def test_no_remote_mating_when_first_partner_moves_or_forages() -> None:
     state.food[:, :] = 0.0
     state.k_base[:, :] = 0.0
     state.r_base[:, :] = 0.0
+    state.k_base[8, 8] = 12.0
     state.food[8, 8] = 12.0  # Rich food on A's cell so A (at E=9.6, barely above E_repro=9.0) chooses FORAGE!
 
     # Agent 0 (F, acts first): energy=9.6 -> after metabolism ~9.26 -> u_repro tiny, u_forage huge -> chooses FORAGE!

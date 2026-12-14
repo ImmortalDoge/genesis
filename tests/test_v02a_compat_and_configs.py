@@ -14,6 +14,7 @@ from genesis.config import (
     GeneticsConfig,
     GeometryConfig,
     KinAltruismConfig,
+    LifecycleConfig,
     MapConfig,
     PheromoneConfig,
     ReproductionConfig,
@@ -76,6 +77,11 @@ def make_v01b_compat_config(sim_seed: int, horizon: int = 2000, preset: str = "t
             c_s_cap=0.0015,
             c_soc=0.0,
             inbreeding_effect_mode="off",
+        ),
+        lifecycle=LifecycleConfig(
+            maturity_age=20,
+            senescence_age=80,
+            hard_max_age=150,
         ),
         reproduction=ReproductionConfig(
             mode="asexual",

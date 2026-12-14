@@ -793,7 +793,7 @@ _DECISION_COL_SPECS: tuple[tuple[str, np.dtype], ...] = (
     ("target_y", np.dtype("<i2")),
     ("mem_x", np.dtype("<i2")),
     ("mem_y", np.dtype("<i2")),
-    # 1-byte columns (7 x 1 = 7 B) -> total 69 B/record + final pad4
+    # 1-byte columns (7 x 1 = 7 B) -> total 77 B/record + final pad4
     ("others_c0", np.dtype("u1")),
     ("chosen_action", np.dtype("u1")),
     ("outcome_code", np.dtype("u1")),
@@ -814,7 +814,7 @@ def _pad4_bytes(nbytes: int) -> bytes:
 
 
 def encode_decisions_bytes(soa: dict[str, np.ndarray]) -> bytes:
-    """Encode columnar decision arrays into raw Little-Endian GND1 binary format."""
+    """Encode columnar decision arrays into raw Little-Endian GND2 binary format."""
     n = int(soa["tick"].shape[0])
     parts: list[bytes] = [
         struct.pack("<4sHHII", DECISIONS_MAGIC, DECISIONS_BIN_VERSION, 0, n, 0)
@@ -832,10 +832,10 @@ def encode_decisions_bytes(soa: dict[str, np.ndarray]) -> bytes:
 
 
 def decode_decisions_bytes(raw: bytes | memoryview) -> dict[str, np.ndarray]:
-    """Decode raw Little-Endian GND1 binary bytes into columnar numpy arrays."""
+    """Decode raw Little-Endian GND2 binary bytes into columnar numpy arrays."""
     mv = memoryview(raw)
     if len(mv) < 16:
-        raise ValueError("Invalid GND1 decisions payload: shorter than 16-byte header.")
+        raise ValueError("Invalid GND2 decisions payload: shorter than 16-byte header.")
     magic, ver, _flags, n, _reserved = struct.unpack_from("<4sHHII", mv, 0)
     if magic != DECISIONS_MAGIC:
         raise ValueError(f"Invalid decisions magic {magic!r}, expected {DECISIONS_MAGIC!r}.")
@@ -849,10 +849,10 @@ def decode_decisions_bytes(raw: bytes | memoryview) -> dict[str, np.ndarray]:
     for name, dt in _DECISION_COL_SPECS:
         itemsize = dt.itemsize
         if off % itemsize != 0:
-            raise ValueError(f"Unaligned GND1 offset {off} for column {name!r} (align {itemsize}).")
+            raise ValueError(f"Unaligned GND2 offset {off} for column {name!r} (align {itemsize}).")
         nbytes = n * itemsize
         if off + nbytes > len(mv):
-            raise ValueError(f"Truncated GND1 payload while reading column {name!r}.")
+            raise ValueError(f"Truncated GND2 payload while reading column {name!r}.")
         out[name] = np.frombuffer(mv[off : off + nbytes], dtype=dt).copy()
         off += nbytes
     return out
@@ -864,7 +864,7 @@ def write_decisions_bin(
     *,
     compresslevel: int = 3,
 ) -> Path:
-    """Write GND1 decisions SoA to gzip-compressed binary file (valid even for D == 0)."""
+    """Write GND2 decisions SoA to gzip-compressed binary file (valid even for D == 0)."""
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     raw = encode_decisions_bytes(soa)
@@ -874,7 +874,7 @@ def write_decisions_bin(
 
 
 def read_decisions_bin(path: str | Path) -> dict[str, np.ndarray]:
-    """Read gzip-compressed (or raw) GND1 binary file into columnar numpy arrays."""
+    """Read gzip-compressed (or raw) GND2 binary file into columnar numpy arrays."""
     p = Path(path)
     with open(p, "rb") as f:
         head = f.read(2)

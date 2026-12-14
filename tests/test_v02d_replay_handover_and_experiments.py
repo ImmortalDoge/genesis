@@ -206,3 +206,23 @@ def test_series_runner_auto_default_and_e8_e9_e10_e11_smoke(tmp_path: Path) -> N
     )
     assert rep_e11["experiment"] == "E11_aging_grandmother"
     assert (tmp_path / "e11" / "runs.csv").is_file()
+    assert "juvenile_survival_rate" in rep_e11["slices"]["pheromones_off"]
+
+
+def test_cli_handover_subcommand_end_to_end(tmp_path: Path) -> None:
+    """Regression test (P0-1): `genesis handover --snapshot ... --out ...` works via CLI without NameError."""
+    from genesis.cli import main as cli_main
+    from genesis.storage import save_snapshot
+
+    cfg = SimConfig(sim_seed=19, horizon=30)
+    st = create_initial_state(cfg)
+    run(st, 30)
+    snap_prefix = tmp_path / "snap30"
+    save_snapshot(st, snap_prefix)
+
+    out_dir = tmp_path / "cli_handover"
+    cli_main(["handover", "--snapshot", str(snap_prefix), "--out", str(out_dir), "--r-min", "0.125"])
+    assert (out_dir / "handover_meta.json").is_file()
+    assert (out_dir / "world_state.npz").is_file()
+    assert (out_dir / "pedigree_dag_csr.npz").is_file()
+    assert (out_dir / "alive_kinship_csr.npz").is_file()

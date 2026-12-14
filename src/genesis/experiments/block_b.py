@@ -196,8 +196,9 @@ def _worker_b2_behavior(args: tuple[str, float, int, int]) -> dict[str, Any]:
     tot_f = sum(h.act_forage for h in hist)
     tot_m = sum(h.act_move for h in hist)
     tot_r = sum(h.act_reproduce for h in hist)
+    tot_sh = sum(getattr(h, "act_share", 0) for h in hist)
     tot_rest = sum(h.act_rest for h in hist)
-    tot_a = max(1, tot_f + tot_m + tot_r + tot_rest)
+    tot_a = max(1, tot_f + tot_m + tot_r + tot_sh + tot_rest)
     gc = cfg.genetics
 
     if state.n_alive == 0:
@@ -207,7 +208,7 @@ def _worker_b2_behavior(args: tuple[str, float, int, int]) -> dict[str, Any]:
             "seed": seed,
             "extinct": True,
             "final_pop": 0,
-            "max_action_share": max(tot_f, tot_m, tot_r, tot_rest) / tot_a,
+            "max_action_share": max(tot_f, tot_m, tot_r, tot_sh, tot_rest) / tot_a,
             "rest_share": tot_rest / tot_a,
             "move_share": tot_m / tot_a,
             "forage_share": tot_f / tot_a,
@@ -236,7 +237,7 @@ def _worker_b2_behavior(args: tuple[str, float, int, int]) -> dict[str, Any]:
         "seed": seed,
         "extinct": False,
         "final_pop": state.n_alive,
-        "max_action_share": max(tot_f, tot_m, tot_r, tot_rest) / tot_a,
+        "max_action_share": max(tot_f, tot_m, tot_r, tot_sh, tot_rest) / tot_a,
         "rest_share": tot_rest / tot_a,
         "move_share": tot_m / tot_a,
         "forage_share": tot_f / tot_a,

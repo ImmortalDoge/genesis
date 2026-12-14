@@ -1,4 +1,4 @@
-"""CLI entry point for Genesis Epoch 1 v0.1c."""
+"""CLI entry point for Genesis Epoch 1 v0.2."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from genesis.experiments import (
     run_isolated_island,
 )
 from genesis.handover import export_handover_1_to_2
+from genesis.storage import load_snapshot
 from genesis.worldgen.preview import render_config_map_preview
 
 
@@ -394,7 +395,7 @@ def _cmd_plot(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="genesis", description="Genesis Epoch 1 v0.1c CLI")
+    parser = argparse.ArgumentParser(prog="genesis", description="Genesis Epoch 1 v0.2 CLI")
     parser.add_argument(
         "--settings",
         dest="global_settings",
@@ -456,7 +457,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p_exp = sub.add_parser(
         "experiment",
-        help="Run E1..E4, E2', E3', B1_ablation, B2_behavior, climate_ab, or isolated_island",
+        help="Run E1..E4, E2', E3', B1_ablation, B2_behavior, climate_ab, isolated_island, or E8..E11",
     )
     p_exp.add_argument(
         "exp",

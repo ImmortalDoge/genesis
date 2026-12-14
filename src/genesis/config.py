@@ -279,9 +279,9 @@ class GeneticsConfig:
 
 @dataclass
 class LifecycleConfig:
-    maturity_age: int = 20
-    senescence_age: int = 80
-    hard_max_age: int = 150
+    maturity_age: int = 15
+    senescence_age: int = 130
+    hard_max_age: int = 210
     gompertz_b: float = 0.005
     gompertz_gamma: float = 0.08
     metabolism_enabled: bool = True
@@ -294,8 +294,8 @@ class ReproductionConfig:
     mode: str = "sexual"  # "sexual" | "asexual"
     mate_choice: str = "random"  # "random" | "avoid_close_kin"
     alpha_m: float = 0.50
-    e_overhead: float = 2.0
-    e_repro_min: float = 5.5
+    e_overhead: float = 1.8
+    e_repro_min: float = 5.0
     e_repro_span: float = 10.0
     repro_e_max_cap_frac: float = 0.85
     cooldown_max: int = 6
@@ -327,8 +327,8 @@ class AgingConfig:
     """3-phase aging & experience/grandmother compensator (v0.2c)."""
 
     mode: str = "three_phase"  # "three_phase" | "gompertz_1phase"
-    post_repro_age: int = 80
-    juvenile_harvest_floor: float = 0.55
+    post_repro_age: int = 130
+    juvenile_harvest_floor: float = 0.70
     elder_harvest_floor: float = 0.70
     elder_harvest_slope: float = 0.005
     elder_met_slope: float = 0.003
@@ -358,7 +358,7 @@ class DecisionConfig:
     e_ref: float = 30.0
     w_f: float = 1.0
     w_m: float = 1.0
-    w_r: float = 3.5
+    w_r: float = 5.5
     w_rest: float = 0.02
     w_crowd: float = 0.05
     w_dist: float = 1.0

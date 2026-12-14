@@ -241,15 +241,21 @@ def compute_coancestry_njit(
         nid = int(ibd_nodes[i])
         pai = int(pa_idx[i])
         pbi = int(pb_idx[i])
+        cached_f = float(ped_f[nid])
         if is_clone[i]:
             if pai >= 0:
-                ibd_phi[i, i] = ibd_phi[pai, pai]
+                self_phi = ibd_phi[pai, pai]
+                cached_phi = 0.5 * (1.0 + cached_f)
+                ibd_phi[i, i] = cached_phi if cached_phi > self_phi else self_phi
             else:
-                ibd_phi[i, i] = 0.5 * (1.0 + float(ped_f[nid]))
+                ibd_phi[i, i] = 0.5 * (1.0 + cached_f)
         elif pai >= 0 and pbi >= 0:
-            ibd_phi[i, i] = 0.5 * (1.0 + ibd_phi[pai, pbi])
+            # Never lose cached ped_f when an ancestor of (pa, pb) was pruned or beyond max_depth
+            f_dp = ibd_phi[pai, pbi]
+            f_eff = cached_f if cached_f > f_dp else f_dp
+            ibd_phi[i, i] = 0.5 * (1.0 + f_eff)
         else:
-            ibd_phi[i, i] = 0.5 * (1.0 + float(ped_f[nid]))
+            ibd_phi[i, i] = 0.5 * (1.0 + cached_f)
 
         for j in range(i + 1, k_cnt):
             paj = int(pa_idx[j])
@@ -266,8 +272,12 @@ def compute_coancestry_njit(
     pos_a = _bsearch_i32(ibd_nodes, k_cnt, id_a)
     pos_b = _bsearch_i32(ibd_nodes, k_cnt, id_b)
     phi_ab = ibd_phi[pos_a, pos_b]
-    f_a = 2.0 * ibd_phi[pos_a, pos_a] - 1.0
-    f_b = 2.0 * ibd_phi[pos_b, pos_b] - 1.0
+    f_a_dp = 2.0 * ibd_phi[pos_a, pos_a] - 1.0
+    f_b_dp = 2.0 * ibd_phi[pos_b, pos_b] - 1.0
+    f_a_cached = float(ped_f[id_a])
+    f_b_cached = float(ped_f[id_b])
+    f_a = f_a_cached if f_a_cached > f_a_dp else f_a_dp
+    f_b = f_b_cached if f_b_cached > f_b_dp else f_b_dp
     if f_a < 0.0:
         f_a = 0.0
     if f_b < 0.0:
