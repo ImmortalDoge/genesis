@@ -116,7 +116,10 @@ export class AgentInspector {
       const dotCls = r.aliveNow ? "dot-live" : "dot-dead";
       let statusTxt = "жив";
       if (!r.aliveNow) {
-        if (r.lastDec && (r.lastDec.outcomeCode === 4 || r.lastDec.outcomeCode === 5)) {
+        if (
+          r.lastDec &&
+          (r.lastDec.outcomeCode === 4 || r.lastDec.outcomeCode === 5 || r.lastDec.outcomeCode === 7)
+        ) {
           statusTxt = `умер t=${r.lastDec.tick}`;
         } else {
           statusTxt = "не в кадре";
@@ -197,7 +200,8 @@ export class AgentInspector {
     const eMax = energyMaxFromGene(gS, gCfg);
     const moveBase = moveBaseFromGene(gM, gCfg);
     const harvRate = harvestRateFromGene(gM, gCfg);
-    const metCost = metabolismFromGenes(gV, gS, gCfg, aliveNow ? frame.agents.energy[pos] : null, gSoc);
+    const cSocActive = Boolean(meta.pheromones_enabled || meta.kin_altruism_enabled);
+    const metCost = metabolismFromGenes(gV, gS, gCfg, aliveNow ? frame.agents.energy[pos] : null, cSocActive ? gSoc : 0.0);
 
     let stateRows = "";
     if (aliveNow) {

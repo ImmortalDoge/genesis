@@ -1,4 +1,4 @@
-"""Local read-only HTTP server for Genesis v0.1c Offline Web Viewer (stdlib only)."""
+"""Local read-only HTTP server for Genesis v0.2 Offline Web Viewer (stdlib only)."""
 
 from __future__ import annotations
 
@@ -38,12 +38,16 @@ _INT_METRIC_COLS = frozenset(
         "births",
         "deaths_starvation",
         "deaths_age",
+        "deaths_load",
         "act_forage",
         "act_move",
         "act_reproduce",
+        "act_share",
         "act_rest",
+        "share_events",
         "death_age_sum",
         "active_lineages",
+        "mate_pairs",
     }
 )
 
@@ -442,7 +446,7 @@ def serve_viewer(
     """Start local read-only HTTP server for Genesis Offline Web Viewer and block until Ctrl+C."""
     srv = create_viewer_server(run_a, run_b, host=host, port=port)
     mode_str = "A/B Compare" if run_b is not None else "Single Run"
-    print(f"Genesis v0.1c Offline Viewer ({mode_str}) serving at {srv.url}")
+    print(f"Genesis v0.2 Offline Viewer ({mode_str}) serving at {srv.url}")
     print(f"  Run A: {srv.run_slots['a']}")
     if "b" in srv.run_slots:
         print(f"  Run B: {srv.run_slots['b']}")

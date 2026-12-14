@@ -218,6 +218,9 @@ export class ChartsRenderer {
     if (mA.cols.mean_repro_strategy) {
       drawLineSeries(ctx, mA.tick, mA.cols.mean_repro_strategy, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#d26eff", false);
     }
+    if (mA.cols.mean_sociality) {
+      drawLineSeries(ctx, mA.tick, mA.cols.mean_sociality, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#f778ba", false);
+    }
     if (mA.cols.mean_inbreeding_f) {
       drawLineSeries(ctx, mA.tick, mA.cols.mean_inbreeding_f, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#f85149", false);
     }
@@ -225,6 +228,15 @@ export class ChartsRenderer {
       drawLineSeries(ctx, mB.tick, mB.cols.mean_vision, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#58a6ff", true);
       drawLineSeries(ctx, mB.tick, mB.cols.mean_storage, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#3fb950", true);
       drawLineSeries(ctx, mB.tick, mB.cols.mean_mobility, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#d29922", true);
+      if (mB.cols.mean_repro_strategy) {
+        drawLineSeries(ctx, mB.tick, mB.cols.mean_repro_strategy, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#d26eff", true);
+      }
+      if (mB.cols.mean_sociality) {
+        drawLineSeries(ctx, mB.tick, mB.cols.mean_sociality, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#f778ba", true);
+      }
+      if (mB.cols.mean_inbreeding_f) {
+        drawLineSeries(ctx, mB.tick, mB.cols.mean_inbreeding_f, minTick, maxTick, 0, 1, padL, plotW, padT, plotH, "#f85149", true);
+      }
     }
 
     // Current physical units readout in corner
