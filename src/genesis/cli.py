@@ -54,7 +54,7 @@ def _add_settings_arg(p: argparse.ArgumentParser) -> None:
         "--settings",
         type=str,
         default=None,
-        help="Path to lab_settings.yaml (default: GENESIS_SETTINGS env or configs/lab_settings.yaml)",
+        help="Path to lab_settings.yaml (default: GENESIS_SETTINGS env > configs/lab_settings.local.yaml > configs/lab_settings.yaml)",
     )
 
 
@@ -353,12 +353,12 @@ def _cmd_plot(args: argparse.Namespace) -> None:
     import matplotlib.pyplot as plt
 
     run_path = Path(args.run_dir)
-    csv_path = run_path / "metrics.csv"
     pq_path = run_path / "metrics.parquet"
-    if csv_path.is_file():
-        metrics_path = csv_path
-    elif pq_path.is_file():
+    csv_path = run_path / "metrics.csv"
+    if pq_path.is_file():
         metrics_path = pq_path
+    elif csv_path.is_file():
+        metrics_path = csv_path
     else:
         raise FileNotFoundError(
             f"Neither metrics.csv nor metrics.parquet found in {run_path}."
@@ -401,7 +401,7 @@ def main(argv: list[str] | None = None) -> None:
         dest="global_settings",
         type=str,
         default=None,
-        help="Path to lab_settings.yaml (default: GENESIS_SETTINGS env or configs/lab_settings.yaml)",
+        help="Path to lab_settings.yaml (default: GENESIS_SETTINGS env > configs/lab_settings.local.yaml > configs/lab_settings.yaml)",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 

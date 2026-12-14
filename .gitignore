@@ -7,3 +7,4 @@ runs/
 dist/
 build/
 .obsidian/
+configs/lab_settings.local.yaml

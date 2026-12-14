@@ -102,7 +102,7 @@ def run_b1_ablation(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "csv",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """B1: Single-factor ablation (v0.1a.2 vs 1 factor at a time) + high-storage counterfactual."""
     seeds = list(range(5000, 5030)) if seeds is None else list(seeds)
@@ -256,7 +256,7 @@ def run_b2_behavior_sweep(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "csv",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """B2: Sensitivity sweep over Utility AI parameters (H_plan, k_patch, p_straight, u_explore_max)."""
     seeds = list(range(5000, 5030)) if seeds is None else list(seeds)

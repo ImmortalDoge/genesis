@@ -163,9 +163,11 @@ def test_handover_1_to_2_export_and_kinship_csr_accuracy(tmp_path: Path) -> None
 
 
 def test_series_runner_auto_default_and_e8_e9_e10_e11_smoke(tmp_path: Path) -> None:
-    """Verify SeriesRunner default table_format='auto' and end-to-end smoke execution of E8..E11."""
+    """Verify SeriesRunner inherits lab_settings table_format and end-to-end smoke execution of E8..E11."""
+    from genesis.settings import load_lab_settings
+
     sr = SeriesRunner(tmp_path / "sr_check", n_workers=1)
-    assert sr.table_format == "auto"
+    assert sr.table_format == load_lab_settings().tools.table_format
 
     rep_e8 = run_e8_inbreeding(
         tmp_path / "e8",

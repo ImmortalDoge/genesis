@@ -127,12 +127,12 @@ def _sanitize_metric_value(col: str, raw: Any) -> int | float | None:
 
 def load_columnar_metrics_json_bytes(run_dir: Path) -> bytes:
     """Read metrics.csv (or metrics.parquet per C4) and return strict RFC JSON bytes (allow_nan=False)."""
-    csv_path = run_dir / "metrics.csv"
     pq_path = run_dir / "metrics.parquet"
-    if csv_path.is_file():
-        src_path = csv_path
-    elif pq_path.is_file():
+    csv_path = run_dir / "metrics.csv"
+    if pq_path.is_file():
         src_path = pq_path
+    elif csv_path.is_file():
+        src_path = csv_path
     else:
         empty = {c: [] for c in METRICS_COLUMNS}
         return json.dumps(empty, allow_nan=False, separators=(",", ":")).encode("utf-8")

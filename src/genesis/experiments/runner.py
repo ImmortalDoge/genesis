@@ -26,6 +26,7 @@ from genesis.core.engine import step
 from genesis.core.state import WorldState, build_kernel_params, create_initial_state
 from genesis.events import EventEngine
 from genesis.replay import ReplayRecorder
+from genesis.settings import load_lab_settings
 from genesis.storage import (
     METRICS_COLUMNS,
     build_run_manifest,
@@ -76,9 +77,11 @@ class SeriesRunner:
     cpu_frac: float = 0.8
     max_ram_gb: float = 8.0
     n_workers: int | None = None
-    table_format: str = "auto"
+    table_format: str | None = None
 
     def __post_init__(self) -> None:
+        if self.table_format is None:
+            self.table_format = load_lab_settings().tools.table_format
         validate_table_format(self.table_format)
         self.out_path = Path(self.out_dir)
         self.out_path.mkdir(parents=True, exist_ok=True)
@@ -141,7 +144,7 @@ def execute_single_run(
     branch_name: str = "main",
     snapshot_ticks: list[int] | None = None,
     parent_snapshot_prefix: str | Path | None = None,
-    output_format: str = "csv",
+    output_format: str | None = None,
     *,
     record_replay: bool = False,
     replay_stride: int = 1,
@@ -154,6 +157,8 @@ def execute_single_run(
     allow_large_replay: bool = False,
 ) -> tuple[WorldState, list[dict[str, Any]], dict[str, Any]]:
     """Run a single simulation, saving config, manifest, CSV/Parquet metrics, chronicle, snapshots, and optional replay."""
+    if output_format is None:
+        output_format = load_lab_settings().tools.table_format
     validate_table_format(output_format)
     if replay_stride < 1:
         raise ValueError(f"replay_stride must be >= 1, got {replay_stride}.")

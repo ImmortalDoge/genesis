@@ -120,3 +120,62 @@ def test_viewer_server_exposes_capabilities_endpoint(tmp_path: Path) -> None:
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_local_lab_settings_override_and_parquet_duckdb_only_flow(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify configs/lab_settings.local.yaml overrides default and drives Parquet-only + DuckDB runs."""
+    import genesis.settings as settings_mod
+    from genesis.analytics import has_duckdb, has_polars
+    from genesis.experiments.runner import SeriesRunner
+    from genesis.viewer.server import load_columnar_metrics_json_bytes
+
+    local_yaml = tmp_path / "lab_settings.local.yaml"
+    local_yaml.write_text("tools:\n  table_format: parquet\n  sql_engine: duckdb\n", encoding="utf-8")
+
+    monkeypatch.delenv(settings_mod.ENV_LAB_SETTINGS_PATH, raising=False)
+    monkeypatch.setattr(settings_mod, "LOCAL_LAB_SETTINGS_PATH", local_yaml)
+
+    lab = load_lab_settings()
+    assert lab.source_path == str(local_yaml)
+    assert lab.tools.table_format == "parquet"
+    assert lab.tools.sql_engine == "duckdb"
+
+    if not (has_polars() and has_duckdb()):
+        return
+
+    # 1. SeriesRunner inherits table_format='parquet' from lab_settings.local.yaml (no CSV written)
+    sr = SeriesRunner(tmp_path / "sr_pq", n_workers=1)
+    assert sr.table_format == "parquet"
+    arts = sr.save_raw_table([{"seed": 1, "pop": 42}, {"seed": 2, "pop": 58}], stem="runs")
+    assert arts == {"parquet": "runs.parquet"}
+    assert (tmp_path / "sr_pq" / "runs.parquet").is_file()
+    assert not (tmp_path / "sr_pq" / "runs.csv").exists()
+
+    # 2. execute_single_run inherits output_format='parquet' (no CSV written)
+    cfg = SimConfig(sim_seed=1, horizon=12, map=MapConfig(mode="preset", preset="two_oases", width=32, height=32))
+    run_dir = tmp_path / "run_pq"
+    _, _, manifest = execute_single_run(cfg, run_dir, "pq_local")
+    assert manifest["artifacts"]["metrics"] == "metrics.parquet"
+    assert (run_dir / "metrics.parquet").is_file()
+    assert not (run_dir / "metrics.csv").exists()
+
+    # 3. Viewer metrics loader reads Parquet-only runs cleanly
+    metrics_payload = json.loads(load_columnar_metrics_json_bytes(run_dir))
+    assert len(metrics_payload["tick"]) == 12
+
+    # 4. `genesis query` queries the Parquet output via DuckDB
+    pq_glob = (run_dir / "metrics.parquet").as_posix()
+    cli_main(
+        [
+            "query",
+            "--format",
+            "json",
+            f"SELECT COUNT(*) AS n_ticks, MAX(tick) AS last_tick FROM read_parquet('{pq_glob}')",
+        ]
+    )
+    q_rows = json.loads(capsys.readouterr().out)
+    assert q_rows == [{"n_ticks": 12, "last_tick": 12}]

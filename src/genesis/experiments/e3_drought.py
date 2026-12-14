@@ -99,7 +99,7 @@ def run_e3_drought(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "csv",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """Run E3 paired drought branching on held-out seeds 1000..1029 (30 separate snapshots)."""
     seeds = list(range(1000, 1030)) if seeds is None else list(seeds)
@@ -306,7 +306,7 @@ def run_e3_prime_drought_deep(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "csv",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """E3': Local oasis drought & severe global drought with neutral controls, demographics & trajectories."""
     seeds = list(range(2000, 2030)) if seeds is None else list(seeds)

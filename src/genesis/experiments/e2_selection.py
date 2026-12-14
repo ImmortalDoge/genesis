@@ -93,7 +93,7 @@ def run_e2_selection(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "csv",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """Run E2 spatial selection vs uniform_control on held-out seeds 1000..1029."""
     seeds = list(range(1000, 1030)) if seeds is None else list(seeds)
@@ -269,7 +269,7 @@ def run_e2_prime_gradient(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "csv",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """E2': Spatial selection on north_south_gradient vs uniform_control with demographics & physical units."""
     seeds = list(range(2000, 2030)) if seeds is None else list(seeds)

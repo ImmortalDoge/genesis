@@ -1,6 +1,6 @@
 # Genesis Lab & Tool Settings (strictly outside SimConfig and config_hash_sha256).
 # Changing any option here NEVER alters simulation trajectories, PRNG, or config_hash_sha256.
-# Priority: explicit CLI flags > --settings / GENESIS_SETTINGS > configs/lab_settings.yaml > built-in defaults.
+# Priority: explicit CLI flags > --settings / GENESIS_SETTINGS > configs/lab_settings.local.yaml > configs/lab_settings.yaml > built-in defaults.
 
 tools:
   # Table persistence format for `run`, `branch`, and `experiment`:

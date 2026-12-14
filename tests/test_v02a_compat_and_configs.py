@@ -33,7 +33,7 @@ def test_all_shipped_yaml_configs_load_and_validate() -> None:
     yaml_files = sorted((REPO_ROOT / "configs").glob("*.yaml")) + sorted(
         (REPO_ROOT / "configs" / "presets").glob("*.yaml")
     )
-    sim_yamls = [p for p in yaml_files if p.name != "lab_settings.yaml"]
+    sim_yamls = [p for p in yaml_files if p.name not in ("lab_settings.yaml", "lab_settings.local.yaml")]
     assert len(sim_yamls) >= 9
     for path in sim_yamls:
         cfg = SimConfig.from_yaml(path)

@@ -50,7 +50,7 @@ def run_e1_calibration(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "csv",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """Run E1 calibration phase map (m0 x r_mult) + separate epsilon sweep on sim_seed 0..29."""
     seeds = list(range(30)) if seeds is None else list(seeds)
@@ -149,7 +149,7 @@ def run_e1_extinction_boundary(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "csv",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """Extended E1 scan over harsher (m0 x r_mult) to locate the extinction phase boundary."""
     seeds = list(range(30)) if seeds is None else list(seeds)

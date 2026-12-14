@@ -106,7 +106,7 @@ def run_e10_pheromones(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "auto",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """Run E10 emergent pheromone proto-roads paired experiment (§6.2)."""
     seeds = list(range(10000, 10030)) if seeds is None else list(seeds)

@@ -44,7 +44,7 @@ def run_e4_order_sensitivity(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "csv",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """Run E4 TOST equivalence test (random vs id activation order)."""
     seeds = list(range(1000, 1030)) if seeds is None else list(seeds)

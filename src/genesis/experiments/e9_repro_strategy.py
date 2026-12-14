@@ -86,7 +86,7 @@ def run_e9_repro_strategy(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "auto",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """Run E9 spatial r vs K selection on repro_strategy vs uniform_control null (§6.2)."""
     seeds = list(range(9000, 9030)) if seeds is None else list(seeds)

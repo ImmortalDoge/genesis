@@ -163,7 +163,7 @@ def run_climate_ab(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "csv",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """Paired A/B climate_shift (D-lite `tpc_moisture`) on a procedural world with raw table persistence."""
     seeds = list(range(6000, 6030)) if seeds is None else list(seeds)
@@ -299,7 +299,7 @@ def run_isolated_island(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "csv",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """Run independent mainland vs isolated-island evolution series with zero-crossing check."""
     seeds = list(range(6100, 6130)) if seeds is None else list(seeds)

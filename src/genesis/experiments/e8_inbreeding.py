@@ -141,7 +141,7 @@ def run_e8_inbreeding(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "auto",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """Run E8 island inbreeding, Allee effect, and genetic purging experiment (§6.2)."""
     seeds = list(range(8000, 8030)) if seeds is None else list(seeds)

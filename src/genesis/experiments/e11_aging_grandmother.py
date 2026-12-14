@@ -111,7 +111,7 @@ def run_e11_aging_grandmother(
     n_workers: int | None = None,
     cpu_frac: float = 0.8,
     max_ram_gb: float = 8.0,
-    table_format: str = "auto",
+    table_format: str | None = None,
 ) -> dict[str, Any]:
     """Run E11 grandmother-effect compensator ablation across pheromones ON and OFF slices (§6.2)."""
     seeds = list(range(11000, 11030)) if seeds is None else list(seeds)

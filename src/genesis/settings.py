@@ -13,6 +13,7 @@ from genesis.analytics import VALID_TABLE_FORMATS, has_duckdb, has_polars
 from genesis.core.decision_log import VALID_DECISIONS_FORMATS, parse_track_auto
 
 VALID_SQL_ENGINES: tuple[str, ...] = ("duckdb", "disabled")
+LOCAL_LAB_SETTINGS_PATH = Path("configs/lab_settings.local.yaml")
 DEFAULT_LAB_SETTINGS_PATH = Path("configs/lab_settings.yaml")
 ENV_LAB_SETTINGS_PATH = "GENESIS_SETTINGS"
 
@@ -102,13 +103,16 @@ class LabSettings:
 
 
 def load_lab_settings(path: str | Path | None = None) -> LabSettings:
-    """Load LabSettings with priority: explicit `path` > `GENESIS_SETTINGS` env > `configs/lab_settings.yaml` > defaults."""
+    """Load LabSettings with priority: explicit `path` > `GENESIS_SETTINGS` env > `configs/lab_settings.local.yaml` > `configs/lab_settings.yaml` > defaults."""
     if path is not None:
         return LabSettings.from_yaml(path)
 
     env_path = os.environ.get(ENV_LAB_SETTINGS_PATH)
     if env_path:
         return LabSettings.from_yaml(env_path)
+
+    if LOCAL_LAB_SETTINGS_PATH.is_file():
+        return LabSettings.from_yaml(LOCAL_LAB_SETTINGS_PATH)
 
     if DEFAULT_LAB_SETTINGS_PATH.is_file():
         return LabSettings.from_yaml(DEFAULT_LAB_SETTINGS_PATH)
