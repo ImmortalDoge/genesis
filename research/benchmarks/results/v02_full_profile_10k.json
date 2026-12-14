@@ -1,0 +1,397 @@
+{
+  "benchmark": "ADR-0002_v02d_full_profile_10k",
+  "model_id": "genesis-epoch1-v0.2",
+  "schema_version": "2.0",
+  "semantics_version": "2.0",
+  "env": {
+    "python": "3.14.10",
+    "numpy": "2.5.5",
+    "numba": "0.68.1",
+    "scipy": "1.18.1",
+    "platform": "linux-x86_64",
+    "cpu": "AMD Ryzen 5 7500F 6-Core Processor"
+  },
+  "gate_threshold_tps": 15.0,
+  "results": [
+    {
+      "regime": "standard_10k_early_window",
+      "variant": "v02a_asexual_clean",
+      "grid": "160x160",
+      "initial_count": 10000,
+      "warmup_ticks": 5,
+      "ticks_measured": 30,
+      "reps": 5,
+      "ticks_per_sec": {
+        "mean": 99.0762,
+        "std": 0.4289,
+        "ci95_lo": 98.7003,
+        "ci95_hi": 99.4522,
+        "median": 98.9887
+      },
+      "us_per_agent": {
+        "mean": 1.0011,
+        "std": 0.0049,
+        "ci95_lo": 0.9967,
+        "ci95_hi": 1.0054,
+        "median": 1.0019
+      },
+      "mean_pop": {
+        "mean": 10082.7533,
+        "std": 17.7944,
+        "ci95_lo": 10067.1558,
+        "ci95_hi": 10098.3508,
+        "median": 10082.2667
+      },
+      "births_per_tick": 285.75,
+      "pairs_per_tick": 0.0,
+      "shares_per_tick": 0.0,
+      "end_mean_generation": 1.12,
+      "end_mean_F": 0.0,
+      "gate_15_tps_pass": true,
+      "margin_vs_15_tps": 6.61,
+      "process_max_rss_mb": 482.0
+    },
+    {
+      "regime": "standard_10k_early_window",
+      "variant": "v02b_sexual_random",
+      "grid": "160x160",
+      "initial_count": 10000,
+      "warmup_ticks": 5,
+      "ticks_measured": 30,
+      "reps": 5,
+      "ticks_per_sec": {
+        "mean": 125.6271,
+        "std": 0.9945,
+        "ci95_lo": 124.7554,
+        "ci95_hi": 126.4988,
+        "median": 125.6142
+      },
+      "us_per_agent": {
+        "mean": 1.116,
+        "std": 0.0116,
+        "ci95_lo": 1.1059,
+        "ci95_hi": 1.1261,
+        "median": 1.1104
+      },
+      "mean_pop": {
+        "mean": 7133.2133,
+        "std": 31.3233,
+        "ci95_lo": 7105.7572,
+        "ci95_hi": 7160.6694,
+        "median": 7125.8667
+      },
+      "births_per_tick": 127.85,
+      "pairs_per_tick": 200.79,
+      "shares_per_tick": 0.0,
+      "end_mean_generation": 0.53,
+      "end_mean_F": 0.00369,
+      "gate_15_tps_pass": true,
+      "margin_vs_15_tps": 8.38,
+      "process_max_rss_mb": 482.0
+    },
+    {
+      "regime": "standard_10k_early_window",
+      "variant": "v02b_sexual_avoid_kin",
+      "grid": "160x160",
+      "initial_count": 10000,
+      "warmup_ticks": 5,
+      "ticks_measured": 30,
+      "reps": 5,
+      "ticks_per_sec": {
+        "mean": 124.1982,
+        "std": 0.9572,
+        "ci95_lo": 123.3592,
+        "ci95_hi": 125.0372,
+        "median": 124.3901
+      },
+      "us_per_agent": {
+        "mean": 1.1288,
+        "std": 0.0062,
+        "ci95_lo": 1.1233,
+        "ci95_hi": 1.1342,
+        "median": 1.1304
+      },
+      "mean_pop": {
+        "mean": 7133.3533,
+        "std": 30.7723,
+        "ci95_lo": 7106.3802,
+        "ci95_hi": 7160.3265,
+        "median": 7126.7
+      },
+      "births_per_tick": 127.87,
+      "pairs_per_tick": 200.71,
+      "shares_per_tick": 0.0,
+      "end_mean_generation": 0.53,
+      "end_mean_F": 0.00352,
+      "gate_15_tps_pass": true,
+      "margin_vs_15_tps": 8.28,
+      "process_max_rss_mb": 482.0
+    },
+    {
+      "regime": "standard_10k_early_window",
+      "variant": "v02d_full_random",
+      "grid": "160x160",
+      "initial_count": 10000,
+      "warmup_ticks": 5,
+      "ticks_measured": 30,
+      "reps": 5,
+      "ticks_per_sec": {
+        "mean": 100.2587,
+        "std": 0.5022,
+        "ci95_lo": 99.8185,
+        "ci95_hi": 100.6989,
+        "median": 100.292
+      },
+      "us_per_agent": {
+        "mean": 1.3477,
+        "std": 0.0098,
+        "ci95_lo": 1.3391,
+        "ci95_hi": 1.3563,
+        "median": 1.3462
+      },
+      "mean_pop": {
+        "mean": 7401.3667,
+        "std": 38.7259,
+        "ci95_lo": 7367.4219,
+        "ci95_hi": 7435.3114,
+        "median": 7387.1333
+      },
+      "births_per_tick": 127.99,
+      "pairs_per_tick": 206.77,
+      "shares_per_tick": 0.1,
+      "end_mean_generation": 0.51,
+      "end_mean_F": 0.00332,
+      "gate_15_tps_pass": true,
+      "margin_vs_15_tps": 6.68,
+      "process_max_rss_mb": 482.0
+    },
+    {
+      "regime": "standard_10k_early_window",
+      "variant": "v02d_full_avoid_kin",
+      "grid": "160x160",
+      "initial_count": 10000,
+      "warmup_ticks": 5,
+      "ticks_measured": 30,
+      "reps": 5,
+      "ticks_per_sec": {
+        "mean": 99.3972,
+        "std": 0.6243,
+        "ci95_lo": 98.85,
+        "ci95_hi": 99.9444,
+        "median": 99.5519
+      },
+      "us_per_agent": {
+        "mean": 1.3591,
+        "std": 0.0114,
+        "ci95_lo": 1.3491,
+        "ci95_hi": 1.3691,
+        "median": 1.3561
+      },
+      "mean_pop": {
+        "mean": 7402.6933,
+        "std": 40.8244,
+        "ci95_lo": 7366.9092,
+        "ci95_hi": 7438.4775,
+        "median": 7387.1333
+      },
+      "births_per_tick": 128.15,
+      "pairs_per_tick": 206.97,
+      "shares_per_tick": 0.08,
+      "end_mean_generation": 0.51,
+      "end_mean_F": 0.00299,
+      "gate_15_tps_pass": true,
+      "margin_vs_15_tps": 6.63,
+      "process_max_rss_mb": 482.0
+    },
+    {
+      "regime": "sustained_10k_deep_pedigree",
+      "variant": "v02a_asexual_clean",
+      "grid": "160x160",
+      "initial_count": 10000,
+      "warmup_ticks": 120,
+      "ticks_measured": 30,
+      "reps": 5,
+      "ticks_per_sec": {
+        "mean": 67.2942,
+        "std": 1.1766,
+        "ci95_lo": 66.2629,
+        "ci95_hi": 68.3255,
+        "median": 67.4956
+      },
+      "us_per_agent": {
+        "mean": 1.0189,
+        "std": 0.0201,
+        "ci95_lo": 1.0013,
+        "ci95_hi": 1.0366,
+        "median": 1.0162
+      },
+      "mean_pop": {
+        "mean": 14588.0533,
+        "std": 38.1547,
+        "ci95_lo": 14554.6093,
+        "ci95_hi": 14621.4974,
+        "median": 14594.4333
+      },
+      "births_per_tick": 301.85,
+      "pairs_per_tick": 0.0,
+      "shares_per_tick": 0.0,
+      "end_mean_generation": 3.76,
+      "end_mean_F": 0.0,
+      "gate_15_tps_pass": true,
+      "margin_vs_15_tps": 4.49,
+      "process_max_rss_mb": 482.0
+    },
+    {
+      "regime": "sustained_10k_deep_pedigree",
+      "variant": "v02b_sexual_random",
+      "grid": "160x160",
+      "initial_count": 10000,
+      "warmup_ticks": 120,
+      "ticks_measured": 30,
+      "reps": 5,
+      "ticks_per_sec": {
+        "mean": 60.5742,
+        "std": 0.5677,
+        "ci95_lo": 60.0765,
+        "ci95_hi": 61.0718,
+        "median": 60.4525
+      },
+      "us_per_agent": {
+        "mean": 1.1414,
+        "std": 0.0051,
+        "ci95_lo": 1.137,
+        "ci95_hi": 1.1459,
+        "median": 1.142
+      },
+      "mean_pop": {
+        "mean": 14464.1533,
+        "std": 136.3469,
+        "ci95_lo": 14344.64,
+        "ci95_hi": 14583.6667,
+        "median": 14523.6667
+      },
+      "births_per_tick": 226.09,
+      "pairs_per_tick": 273.97,
+      "shares_per_tick": 0.0,
+      "end_mean_generation": 3.43,
+      "end_mean_F": 0.03301,
+      "gate_15_tps_pass": true,
+      "margin_vs_15_tps": 4.04,
+      "process_max_rss_mb": 482.0
+    },
+    {
+      "regime": "sustained_10k_deep_pedigree",
+      "variant": "v02b_sexual_avoid_kin",
+      "grid": "160x160",
+      "initial_count": 10000,
+      "warmup_ticks": 120,
+      "ticks_measured": 30,
+      "reps": 5,
+      "ticks_per_sec": {
+        "mean": 60.2513,
+        "std": 1.2188,
+        "ci95_lo": 59.183,
+        "ci95_hi": 61.3197,
+        "median": 60.3114
+      },
+      "us_per_agent": {
+        "mean": 1.1534,
+        "std": 0.0127,
+        "ci95_lo": 1.1423,
+        "ci95_hi": 1.1646,
+        "median": 1.1479
+      },
+      "mean_pop": {
+        "mean": 14393.1933,
+        "std": 160.0052,
+        "ci95_lo": 14252.9426,
+        "ci95_hi": 14533.444,
+        "median": 14444.2
+      },
+      "births_per_tick": 220.71,
+      "pairs_per_tick": 266.19,
+      "shares_per_tick": 0.0,
+      "end_mean_generation": 3.42,
+      "end_mean_F": 0.03067,
+      "gate_15_tps_pass": true,
+      "margin_vs_15_tps": 4.02,
+      "process_max_rss_mb": 482.0
+    },
+    {
+      "regime": "sustained_10k_deep_pedigree",
+      "variant": "v02d_full_random",
+      "grid": "160x160",
+      "initial_count": 10000,
+      "warmup_ticks": 120,
+      "ticks_measured": 30,
+      "reps": 5,
+      "ticks_per_sec": {
+        "mean": 43.5026,
+        "std": 0.2915,
+        "ci95_lo": 43.2471,
+        "ci95_hi": 43.7581,
+        "median": 43.4372
+      },
+      "us_per_agent": {
+        "mean": 1.4667,
+        "std": 0.0067,
+        "ci95_lo": 1.4608,
+        "ci95_hi": 1.4725,
+        "median": 1.4659
+      },
+      "mean_pop": {
+        "mean": 15673.8267,
+        "std": 100.6731,
+        "ci95_lo": 15585.5828,
+        "ci95_hi": 15762.0706,
+        "median": 15619.7667
+      },
+      "births_per_tick": 236.25,
+      "pairs_per_tick": 293.13,
+      "shares_per_tick": 11.23,
+      "end_mean_generation": 3.49,
+      "end_mean_F": 0.04537,
+      "gate_15_tps_pass": true,
+      "margin_vs_15_tps": 2.9,
+      "process_max_rss_mb": 482.0
+    },
+    {
+      "regime": "sustained_10k_deep_pedigree",
+      "variant": "v02d_full_avoid_kin",
+      "grid": "160x160",
+      "initial_count": 10000,
+      "warmup_ticks": 120,
+      "ticks_measured": 30,
+      "reps": 5,
+      "ticks_per_sec": {
+        "mean": 43.1647,
+        "std": 0.6791,
+        "ci95_lo": 42.5694,
+        "ci95_hi": 43.7599,
+        "median": 43.1905
+      },
+      "us_per_agent": {
+        "mean": 1.4789,
+        "std": 0.0164,
+        "ci95_lo": 1.4646,
+        "ci95_hi": 1.4933,
+        "median": 1.4757
+      },
+      "mean_pop": {
+        "mean": 15667.7267,
+        "std": 139.6962,
+        "ci95_lo": 15545.2775,
+        "ci95_hi": 15790.1758,
+        "median": 15698.3
+      },
+      "births_per_tick": 236.17,
+      "pairs_per_tick": 291.41,
+      "shares_per_tick": 11.13,
+      "end_mean_generation": 3.49,
+      "end_mean_F": 0.04284,
+      "gate_15_tps_pass": true,
+      "margin_vs_15_tps": 2.88,
+      "process_max_rss_mb": 482.0
+    }
+  ]
+}
