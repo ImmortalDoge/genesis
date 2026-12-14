@@ -6,7 +6,14 @@ import math
 
 import numpy as np
 
-from genesis.config import LifecycleConfig, MapConfig, PopulationConfig, ProceduralMapConfig, SimConfig
+from genesis.config import (
+    LifecycleConfig,
+    MapConfig,
+    PopulationConfig,
+    ProceduralMapConfig,
+    ReproductionConfig,
+    SimConfig,
+)
 from genesis.core.decision import explain_agent_decision
 from genesis.core.decision_log import (
     ACTION_DEAD,
@@ -33,7 +40,7 @@ def _place_agent(
     x: int,
     y: int,
     energy: float,
-    genome: tuple[float, float, float, float, float] = (0.5, 0.5, 0.5, 0.5, 0.5),
+    genome: tuple[float, float, float, float, float, float, float] = (0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5),
     *,
     age: int = 10,
     heading: int = 2,
@@ -58,8 +65,11 @@ def _place_agent(
     state.mem_food[slot] = mem_food
     state.mem_tick[slot] = mem_tick
     state.genome[slot] = np.array(genome, dtype=np.float64)
+    state.repro_cooldown[slot] = 0
+    state.temperament[slot] = np.float32(1.0)
     state.lineage_id[slot] = aid
-    state.parent_id[slot] = -1
+    state.parent_a_id[slot] = -1
+    state.parent_b_id[slot] = -1
     state.generation[slot] = 0
     state.birth_tick[slot] = state.tick
     state.birth_x[slot] = x
@@ -219,7 +229,9 @@ def test_eng07_terminal_deaths_and_repro_fallback() -> None:
     state.food[:, :] = 0.0
 
     _, aid_starv = _place_agent(state, x=4, y=4, energy=0.10, age=10)
-    _, aid_old = _place_agent(state, x=10, y=10, energy=20.0, age=149)  # age becomes 150 == hard_max_age
+    _, aid_old = _place_agent(
+        state, x=10, y=10, energy=20.0, age=cfg.lifecycle.hard_max_age - 1
+    )  # age becomes hard_max_age
 
     tracker = DecisionTracker(tracked_ids=[aid_starv, aid_old], mode_label="ids")
     step(state, decision_tracker=tracker)
@@ -238,12 +250,13 @@ def test_eng07_terminal_deaths_and_repro_fallback() -> None:
         assert math.isnan(r["u_rest"])
         assert r["energy"] > 0.0  # Energy captured immediately before zeroing
 
-    # REPRO_FALLBACK_REST when metabolism_enabled=False
+    # REPRO_FALLBACK_REST when metabolism_enabled=False (asexual single-agent scenario)
     cfg_fb = SimConfig(
         sim_seed=9,
         map=MapConfig(width=16, height=16, preset="uniform_control"),
         population=PopulationConfig(initial_count=0, pool_capacity=16),
         lifecycle=LifecycleConfig(metabolism_enabled=False),
+        reproduction=ReproductionConfig(mode="asexual"),
     )
     st_fb = create_initial_state(cfg_fb)
     st_fb.k_base[:, :] = 0.0

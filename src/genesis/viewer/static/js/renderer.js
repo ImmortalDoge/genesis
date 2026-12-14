@@ -15,6 +15,7 @@ import {
   rampMoisture,
   rampRdYlGn,
   rampTerrain,
+  rampTrail,
   rampWaterDepth,
 } from "./colormaps.js";
 import { energyMaxFromGene, visionRadiusFromGene } from "./datasource.js";
@@ -201,6 +202,14 @@ export class WorldCanvasRenderer {
         } else {
           const frac = (frame.foodQ[i] * invQ) / Math.max(1.0, frame.foodScale * 0.85);
           rgb = rampFood(frac);
+        }
+      } else if (layer === "trail") {
+        if (!passable) {
+          rgb = bid === 6 ? [22, 54, 98] : [48, 48, 54];
+        } else {
+          const tVal = frame.trailQ ? (frame.trailQ[i] / 65535.0) * (frame.trailScale || 10.0) : 0.0;
+          const frac = Math.log(1.0 + tVal) / Math.log(1.0 + (frame.trailScale || 10.0));
+          rgb = rampTrail(frac);
         }
       } else if (layer === "elevation") {
         rgb = rampTerrain(st.elevation[i]);
@@ -394,6 +403,18 @@ export class WorldCanvasRenderer {
         fill = geneRampCss(roster.genomeQ[1][rIdx] / 65535.0);
       } else if (colorMode === "mobility") {
         fill = geneRampCss(roster.genomeQ[2][rIdx] / 65535.0);
+      } else if (colorMode === "repro_strategy") {
+        fill = geneRampCss(roster.genomeQ[3][rIdx] / 65535.0);
+      } else if (colorMode === "sociality") {
+        fill = geneRampCss(roster.genomeQ[4][rIdx] / 65535.0);
+      } else if (colorMode === "sex") {
+        fill = roster.sex[rIdx] === 0 ? "#f778ba" : "#58a6ff";
+      } else if (colorMode === "inbreeding_f") {
+        fill = geneRampCss(Math.min(1, (roster.inbreedingFQ[rIdx] / 65535.0) * 2.0));
+      } else if (colorMode === "n_hom") {
+        fill = geneRampCss(Math.min(1, roster.nHom[rIdx] / 6.0));
+      } else if (colorMode === "n_het") {
+        fill = geneRampCss(Math.min(1, roster.nHet[rIdx] / 10.0));
       } else if (colorMode === "action") {
         fill = ACTION_COLORS[ag.lastAction[i]] || "#ffffff";
       } else if (colorMode === "age") {

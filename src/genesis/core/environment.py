@@ -8,6 +8,11 @@ import numba as nb
 import numpy as np
 
 _TWO_PI = 2.0 * math.pi
+_SQRT2 = math.sqrt(2.0)
+_INV_SQRT2 = 1.0 / _SQRT2
+_W_MAX_G1 = 4.0 + 2.0 * _SQRT2
+_DX8 = np.array([0, 1, 1, 1, 0, -1, -1, -1], dtype=np.int16)
+_DY8 = np.array([-1, -1, 0, 1, 1, 1, 0, -1], dtype=np.int16)
 
 CLIMATE_MODE_TPC_MOISTURE = 0
 CLIMATE_MODE_TPC = 1
@@ -190,3 +195,68 @@ def step_environment_kernel(
                 food[y, x] = 0.0
 
     return regen_total, cap_clip_total
+
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
+def step_trail_kernel(
+    trail: np.ndarray,
+    trail_tmp: np.ndarray,
+    passable: np.ndarray,
+    evap_rate: float,
+    diff_rate: float,
+    trail_max: float,
+    no_corner_cutting: bool,
+) -> tuple[float, float]:
+    """Conservative symmetric G1 graph Laplacian diffusion + evaporation on `trail[H, W]` (§4.1).
+
+    Guarantees exact mass conservation when evap_rate == 0 (within [0, trail_max]) on any map
+    with coasts and barriers, zero diagonal leakage across water/barrier corners, and zero NaN
+    on isolated 1-cell land islands.
+
+    Returns `(mean_trail_passable, max_trail)`.
+    """
+    h, w = trail.shape
+    keep_mult = 1.0 - evap_rate
+    diff_scale = diff_rate / _W_MAX_G1
+
+    for y in range(h):
+        for x in range(w):
+            if not passable[y, x]:
+                trail_tmp[y, x] = 0.0
+                continue
+            t_c = trail[y, x]
+            flux = 0.0
+            for d in range(8):
+                nx = x + int(_DX8[d])
+                ny = y + int(_DY8[d])
+                if nx < 0 or nx >= w or ny < 0 or ny >= h:
+                    continue
+                if not passable[ny, nx]:
+                    continue
+                if no_corner_cutting and (d & 1) == 1:
+                    if not (passable[y, nx] or passable[ny, x]):
+                        continue
+                w_u = 1.0 if (d & 1) == 0 else _INV_SQRT2
+                flux += w_u * (trail[ny, nx] - t_c)
+
+            val = keep_mult * (t_c + diff_scale * flux)
+            if val < 0.0:
+                val = 0.0
+            elif val > trail_max:
+                val = trail_max
+            trail_tmp[y, x] = val
+
+    tot = 0.0
+    n_pass = 0
+    max_t = 0.0
+    for y in range(h):
+        for x in range(w):
+            v = trail_tmp[y, x]
+            trail[y, x] = v
+            if passable[y, x]:
+                tot += v
+                n_pass += 1
+                if v > max_t:
+                    max_t = v
+    mean_t = (tot / float(n_pass)) if n_pass > 0 else 0.0
+    return mean_t, max_t

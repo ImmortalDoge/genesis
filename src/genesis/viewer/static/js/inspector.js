@@ -116,7 +116,10 @@ export class AgentInspector {
       const dotCls = r.aliveNow ? "dot-live" : "dot-dead";
       let statusTxt = "жив";
       if (!r.aliveNow) {
-        if (r.lastDec && (r.lastDec.outcomeCode === 4 || r.lastDec.outcomeCode === 5)) {
+        if (
+          r.lastDec &&
+          (r.lastDec.outcomeCode === 4 || r.lastDec.outcomeCode === 5 || r.lastDec.outcomeCode === 7)
+        ) {
           statusTxt = `умер t=${r.lastDec.tick}`;
         } else {
           statusTxt = "не в кадре";
@@ -168,32 +171,37 @@ export class AgentInspector {
 
     // 1. Identity & State card
     const lid = rIdx >= 0 ? roster.lineageId[rIdx] : "?";
-    const pid = rIdx >= 0 ? roster.parentId[rIdx] : -1;
+    const pa = rIdx >= 0 ? roster.parentAId[rIdx] : -1;
+    const pb = rIdx >= 0 ? roster.parentBId[rIdx] : -1;
     const gen = rIdx >= 0 ? roster.generation[rIdx] : "?";
     const bTick = rIdx >= 0 ? roster.birthTick[rIdx] : "?";
     const bBiomeIdx = rIdx >= 0 ? roster.birthBiome[rIdx] : -1;
+    const sexVal = rIdx >= 0 ? roster.sex[rIdx] : 0;
+    const sexLabel = sexVal === 0 ? "F (♀)" : "M (♂)";
+    const inbF = rIdx >= 0 ? roster.inbreedingFQ[rIdx] / 65535.0 : 0.0;
+    const nHom = rIdx >= 0 ? roster.nHom[rIdx] : 0;
+    const nHet = rIdx >= 0 ? roster.nHet[rIdx] : 0;
     const biomeNames = meta.map?.biome_names || [];
     const bBiomeName = bBiomeIdx >= 0 ? (biomeNames[bBiomeIdx] || String(bBiomeIdx)) : "?";
 
-    let parentLabel = pid < 0 ? "основатель (-1)" : `#${pid}`;
-    if (pid >= 0) {
-      const pRidx = source.findRosterIdxByAgentId(pid);
-      if (pRidx < 0) parentLabel += " (вне кадров)";
-    }
+    let parentLabel = pa < 0 && pb < 0 ? "основатель (-1)" : (pb >= 0 ? `♀#${pa} × ♂#${pb}` : `#${pa} (клон)`);
 
-    let gV = 0.5, gS = 0.5, gM = 0.5, gN0 = 0.5, gN1 = 0.5;
+    let gV = 0.5, gS = 0.5, gM = 0.5, gR = 0.5, gSoc = 0.5, gN0 = 0.5, gN1 = 0.5;
     if (rIdx >= 0) {
       gV = roster.genomeQ[0][rIdx] / 65535.0;
       gS = roster.genomeQ[1][rIdx] / 65535.0;
       gM = roster.genomeQ[2][rIdx] / 65535.0;
-      gN0 = roster.genomeQ[3][rIdx] / 65535.0;
-      gN1 = roster.genomeQ[4][rIdx] / 65535.0;
+      gR = roster.genomeQ[3][rIdx] / 65535.0;
+      gSoc = roster.genomeQ[4][rIdx] / 65535.0;
+      gN0 = roster.genomeQ[5][rIdx] / 65535.0;
+      gN1 = roster.genomeQ[6][rIdx] / 65535.0;
     }
     const rCont = visionRadiusFromGene(gV, gCfg);
     const eMax = energyMaxFromGene(gS, gCfg);
     const moveBase = moveBaseFromGene(gM, gCfg);
     const harvRate = harvestRateFromGene(gM, gCfg);
-    const metCost = metabolismFromGenes(gV, gS, gCfg);
+    const cSocActive = Boolean(meta.pheromones_enabled || meta.kin_altruism_enabled);
+    const metCost = metabolismFromGenes(gV, gS, gCfg, aliveNow ? frame.agents.energy[pos] : null, cSocActive ? gSoc : 0.0);
 
     let stateRows = "";
     if (aliveNow) {
@@ -224,15 +232,17 @@ export class AgentInspector {
       let deadReason = "не в текущем кадре";
       if (lastDec && lastDec.outcomeCode === 4) deadReason = `умер от голода @t${lastDec.tick}`;
       else if (lastDec && lastDec.outcomeCode === 5) deadReason = `умер от старости @t${lastDec.tick}`;
+      else if (lastDec && lastDec.outcomeCode === 7) deadReason = `умер от генет. груза @t${lastDec.tick}`;
       stateRows = `<span class="kv-k">Статус</span><span class="kv-v"><span class="badge badge-dead">${esc(deadReason)}</span></span>`;
     }
 
     const identityCard = `
       <div class="info-card">
-        <div class="section-title"><span>Агент #${aid}</span><span class="muted">L${lid} · G${gen}</span></div>
+        <div class="section-title"><span>Агент #${aid} · ${esc(sexLabel)}</span><span class="muted">L${lid} · G${gen}</span></div>
         <div class="kv-grid">
           ${stateRows}
-          <span class="kv-k">Родитель</span><span class="kv-v">${esc(parentLabel)}</span>
+          <span class="kv-k">Родители</span><span class="kv-v">${esc(parentLabel)}</span>
+          <span class="kv-k">IBD F / Груз</span><span class="kv-v">F=${inbF.toFixed(4)} · hom=${nHom} · het=${nHet}</span>
           <span class="kv-k">Рождён</span><span class="kv-v">t=${bTick} (${esc(bBiomeName)})</span>
         </div>
       </div>
@@ -240,11 +250,12 @@ export class AgentInspector {
 
     const genomeCard = `
       <div class="info-card">
-        <div class="section-title"><span>Геном (сырой → физический)</span></div>
+        <div class="section-title"><span>Геном (5 осей + 2 нейтр.)</span></div>
         <div class="kv-grid">
           <span class="kv-k">vision (g0)</span><span class="kv-v">${gV.toFixed(3)} → R=${rCont.toFixed(2)} кл.</span>
           <span class="kv-k">storage (g1)</span><span class="kv-v">${gS.toFixed(3)} → E_max=${eMax.toFixed(1)}</span>
           <span class="kv-k">mobility (g2)</span><span class="kv-v">${gM.toFixed(3)} → шаг ${moveBase.toFixed(2)} / сбор ${harvRate.toFixed(2)}</span>
+          <span class="kv-k">repro / soc (g3/g4)</span><span class="kv-v">${gR.toFixed(3)} / ${gSoc.toFixed(3)}</span>
           <span class="kv-k">neutral_0 / 1</span><span class="kv-v">${gN0.toFixed(3)} / ${gN1.toFixed(3)}</span>
           <span class="kv-k">Метаболизм</span><span class="kv-v">${metCost.toFixed(3)} ед./тик</span>
         </div>
@@ -275,8 +286,10 @@ export class AgentInspector {
           ${this._renderHistoryTable(hist, frame.tick)}
         </div>
       `;
-    } else if (dec.outcomeCode === 4 || dec.outcomeCode === 5) {
-      const reason = dec.outcomeCode === 4 ? "Голодная смерть (фаза 3)" : "Смерть от старения Гомперца (фаза 3)";
+    } else if (dec.outcomeCode === 4 || dec.outcomeCode === 5 || dec.outcomeCode === 7) {
+      const reason = dec.outcomeCode === 4
+        ? "Голодная смерть (фаза 3)"
+        : (dec.outcomeCode === 7 ? "Ювенильная смерть от генет. груза (фаза 3)" : "Смерть от старения Гомперца (фаза 3)");
       utilityCard = `
         <div class="info-card">
           <div class="section-title"><span>Utility AI (ENG-07)</span><span class="badge badge-dead">t=${dec.tick}</span></div>
@@ -294,6 +307,7 @@ export class AgentInspector {
         { label: "FORAGE", code: 0, val: dec.uForage, color: "#3fb950" },
         { label: "MOVE", code: 1, val: dec.uMove, color: "#58a6ff" },
         { label: "REPRO", code: 2, val: dec.uReproduce, color: "#d26eff" },
+        { label: "SHARE", code: 4, val: dec.uShare, color: "#f778ba" },
         { label: "REST", code: 3, val: dec.uRest, color: "#8b949e" },
       ];
       const finiteVals = uList.map((u) => u.val).filter(Number.isFinite);
@@ -331,6 +345,7 @@ export class AgentInspector {
           ${barsHtml}
           <div class="kv-grid" style="margin-top:6px">
             <span class="kv-k">Исход / порядок хода</span><span class="kv-v">${esc(outcomeTxt)} (#${dec.orderIndex})</span>
+            ${dec.shareTargetId >= 0 ? `<span class="kv-k">Делёж → родственник</span><span class="kv-v">#${dec.shareTargetId}</span>` : ""}
             <span class="kv-k">Pre-pos / Pre-E</span><span class="kv-v">(${dec.x}, ${dec.y}) / ${fmt(dec.energy, 2)}</span>
             <span class="kv-k">food_c0 / others_c0</span><span class="kv-v">${fmt(dec.foodC0, 2)} / ${dec.othersC0}</span>
             <span class="kv-k">score_c0 / best_score</span><span class="kv-v">${fmt(dec.scoreC0, 4)} / ${fmt(dec.bestTargetScore, 4)}</span>

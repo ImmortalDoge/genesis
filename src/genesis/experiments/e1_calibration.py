@@ -24,9 +24,10 @@ def _worker_e1(args: tuple[float, float, float, int, int]) -> dict[str, Any]:
     tot_f = sum(h.act_forage for h in hist)
     tot_m = sum(h.act_move for h in hist)
     tot_r = sum(h.act_reproduce for h in hist)
+    tot_sh = sum(getattr(h, "act_share", 0) for h in hist)
     tot_rest = sum(h.act_rest for h in hist)
-    tot_a = max(1, tot_f + tot_m + tot_r + tot_rest)
-    max_share = max(tot_f, tot_m, tot_r, tot_rest) / tot_a
+    tot_a = max(1, tot_f + tot_m + tot_r + tot_sh + tot_rest)
+    max_share = max(tot_f, tot_m, tot_r, tot_sh, tot_rest) / tot_a
     rest_share = tot_rest / tot_a
     return {
         "m0": m0,

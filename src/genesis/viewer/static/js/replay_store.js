@@ -1,5 +1,5 @@
 /**
- * ReplayDataSource (v0.1c): loads compact GNS1/GNR1/GNF1 + GND1/JSONL replay from local HTTP server,
+ * ReplayDataSource (v0.2): loads compact GNS2/GNR2/GNF2 + GND2/JSONL replay from local HTTP server,
  * exposes zero-copy TypedArray frames, O(log n) trajectory search, and strict tick-based metrics alignment.
  */
 
@@ -237,9 +237,11 @@ export class ReplayDataSource extends SimulationDataSource {
       uForage: d.uForage[idx],
       uMove: d.uMove[idx],
       uReproduce: d.uReproduce[idx],
+      uShare: d.uShare[idx],
       uRest: d.uRest[idx],
       bestTargetScore: d.bestTargetScore[idx],
       vMem: d.vMem[idx],
+      shareTargetId: d.shareTargetId[idx],
       age: d.age[idx],
       targetX: d.targetX[idx],
       targetY: d.targetY[idx],

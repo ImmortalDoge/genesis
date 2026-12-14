@@ -1,8 +1,8 @@
-# Genesis — Epoch 1 (`v0.1c`)
+# Genesis — Epoch 1 (`v0.2`)
 
-Headless deterministic artificial-life & spatial-ecology simulation core with closed food/energy ledgers, Numba `@njit(fastmath=False, parallel=False, cache=True)` SoA kernels (`P1a + P1a+`), multi-layer procedural & hybrid worldgen (`BIOME_WATER`, `isolated_island`), two-tier YAML configs (`basic` / `advanced`), spatial `D-lite` `climate_shift`, full compressed snapshots, counterfactual branching, modular statistical experiment runners (`genesis.experiments`), true pre-tick Utility AI logging (`ENG-07`), compact binary `replay` (`GNS1/GNR1/GNF1/GND1`), and a 100% offline read-only HTML5 Canvas web viewer (`genesis view`) with synchronized A/B branch comparison.
+Headless deterministic artificial-life & spatial-ecology simulation core (`schema_version = 2.0`, `semantics_version = 2.0`, `replay_format_version = 2.0`) with closed food/energy ledgers (incl. `share_loss`), Numba `@njit(fastmath=False, parallel=False, cache=True)` SoA kernels, **`G1` Octile + √2 + no-corner-cutting** geometry, **`ENG-08` `SeedSequence.spawn(5)` + stateless per-agent `SplitMix64` + `P1b`**, 5-axis continuous genome (`vision`, `storage`, `mobility`, `repro_strategy`, `sociality`) + `2` neutral markers + `temperament`, sexual pair matching (`O(N)` spatial index, Allee effect, `avoid_close_kin`), flat `PedigreeTable` + exact `@njit` tabular IBD ($F, r$) + 64-bit diploid recessive genetic load (*genetic purging*), conservative `G1` pheromone proto-roads, `ACTION_SHARE` kin altruism (Hamilton's rule), 3-phase aging with experience & grandmother compensators, compact binary `replay v2.0` (`GNS2/GNR2/GNF2/GND2`), `Handover 1→2` sparse CSR export, and a 100% offline HTML5 Canvas/vector web viewer (`genesis view`).
 
-See [epoch1-spec.md](epoch1-spec.md), [epoch1-v0.1b-spec.md](epoch1-v0.1b-spec.md), [epoch1-v0.1c-spec.md](epoch1-v0.1c-spec.md), [SIMULATION_REFERENCE.md](SIMULATION_REFERENCE.md), and [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md) for the architecture, formulas, and design specifications.
+See the [Documentation Index](docs/README.md) — including [SIMULATION_REFERENCE.md](docs/SIMULATION_REFERENCE.md), [epoch1-v0.2-spec.md](docs/specs/epoch1-v0.2-spec.md), [ADR-0002](docs/adr/0002-geometry-and-v02-architecture.md), [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md), and the [Scientific Reports](docs/reports/README.md) — for architecture, formulas, design specifications, and experiment results.
 
 ## Quickstart
 
@@ -36,5 +36,6 @@ python3 -m venv .venv
 # .venv/bin/genesis query "SELECT COUNT(*) FROM read_parquet('runs/**/runs.parquet')"
 
 .venv/bin/genesis plot runs/demo
-.venv/bin/genesis experiment climate_ab --out runs/climate_ab --n-seeds 10 --format csv
+.venv/bin/genesis experiment e8 --out runs/e8 --n-seeds 10
+.venv/bin/genesis handover --snapshot runs/demo/snapshots/tick_000300 --out runs/handover_1_to_2
 ```

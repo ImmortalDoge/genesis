@@ -51,10 +51,25 @@ class BiomeViability:
     agents_per_cell_trough_min: float
 
 
-def compute_metabolism(g_vision: float, g_storage: float, g_cfg: GeneticsConfig) -> float:
+def compute_metabolism(
+    g_vision: float,
+    g_storage: float,
+    g_cfg: GeneticsConfig,
+    *,
+    energy_frac: float = 0.6,
+    g_sociality: float = 0.5,
+    c_soc_eff: float = 0.0,
+) -> float:
     r_cont = g_cfg.r_min + g_cfg.r_span * g_vision
     e_max = g_cfg.e_max_min + g_cfg.e_max_span * g_storage
-    return g_cfg.m0 + g_cfg.c_v * (r_cont**1.5) + g_cfg.c_s * e_max
+    energy = energy_frac * e_max
+    return (
+        g_cfg.m0
+        + g_cfg.c_v * (r_cont**1.5)
+        + g_cfg.c_s_load * energy
+        + g_cfg.c_s_cap * e_max
+        + c_soc_eff * g_sociality
+    )
 
 
 def compute_s_trough(s_cfg: SeasonConfig) -> float:

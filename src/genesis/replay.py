@@ -1,4 +1,4 @@
-"""Compact offline binary replay format (GNS1/GNR1/GNF1 + ENG-07 GND1/JSONL) for Genesis v0.1c."""
+"""Compact offline binary replay format (GNS2/GNR2/GNF2 + ENG-07 GND2/JSONL) for Genesis v0.2."""
 
 from __future__ import annotations
 
@@ -22,22 +22,24 @@ from genesis.core.decision_log import (
     write_decisions_bin,
     write_decisions_jsonl,
 )
+from genesis.core.recessive_load import count_hom_het
 from genesis.core.state import WorldState
 from genesis.events import EventEngine
 from genesis.worldgen.biomes import BIOME_NAMES
 from genesis.worldgen.preview import BIOME_RGB
 
-STATIC_MAGIC = b"GNS1"
-STATIC_VERSION = 1
+STATIC_MAGIC = b"GNS2"
+STATIC_VERSION = 2
 
-ROSTER_MAGIC = b"GNR1"
-ROSTER_VERSION = 1
+ROSTER_MAGIC = b"GNR2"
+ROSTER_VERSION = 2
 
-FRAMES_MAGIC = b"GNF1"
-FRAMES_VERSION = 1
+FRAMES_MAGIC = b"GNF2"
+FRAMES_VERSION = 2
 
 FRAME_FLAG_HAS_K_EFF = 1 << 0
 FRAME_FLAG_HAS_CLIMATE_MAPS = 1 << 1
+FRAME_FLAG_HAS_TRAIL = 1 << 2
 
 GZIP_COMPRESSLEVEL = 3
 LARGE_REPLAY_WARN_BYTES = 512 * 1024 * 1024
@@ -81,17 +83,19 @@ def estimate_replay_uncompressed_bytes(
     est_n_alive: int,
     ticks_to_run: int,
     stride: int,
+    has_trail: bool = True,
 ) -> int:
-    """Estimate uncompressed frames.bin byte size for large-replay pre-flight guard."""
+    """Estimate uncompressed frames.bin byte size for large-replay pre-flight guard (GNF2)."""
     if stride < 1:
         raise ValueError(f"replay_stride must be >= 1, got {stride}.")
     n_frames = max(1, (max(0, ticks_to_run) // stride) + 2)
-    grid_bytes = width * height * 2  # uint16 food_q
+    n_grid_u16 = 2 if has_trail else 1  # uint16 food_q (+ optional uint16 trail_q)
+    grid_bytes = width * height * 2 * n_grid_u16
     grid_bytes += _pad4_len(grid_bytes)
     agent_bytes = max(0, est_n_alive) * 28
     agent_bytes += _pad4_len(agent_bytes)
     frame_bytes = 16 + grid_bytes + agent_bytes
-    return 24 + 8 * n_frames + n_frames * frame_bytes
+    return 28 + 8 * n_frames + n_frames * frame_bytes
 
 
 def check_large_replay_guard(
@@ -102,9 +106,12 @@ def check_large_replay_guard(
     ticks_to_run: int,
     stride: int,
     allow_large_replay: bool = False,
+    has_trail: bool = True,
 ) -> int:
     """Emit warning above 512 MB and raise LargeReplayError near 4 GB unless allow_large_replay=True."""
-    est = estimate_replay_uncompressed_bytes(width, height, est_n_alive, ticks_to_run, stride)
+    est = estimate_replay_uncompressed_bytes(
+        width, height, est_n_alive, ticks_to_run, stride, has_trail=has_trail
+    )
     if est >= LARGE_REPLAY_HARD_BYTES and not allow_large_replay:
         rec_stride = max(stride + 1, int(math.ceil(stride * (est / (256 * 1024 * 1024)))))
         raise LargeReplayError(
@@ -124,7 +131,7 @@ def check_large_replay_guard(
 
 
 def encode_static_bytes(state: WorldState) -> bytes:
-    """Encode static map layers into Little-Endian GNS1 binary format."""
+    """Encode static map layers into Little-Endian GNS2 binary format."""
     h, w = int(state.height), int(state.width)
     parts: list[bytes] = [
         struct.pack("<4sHHII", STATIC_MAGIC, STATIC_VERSION, 0, w, h),
@@ -146,15 +153,15 @@ def encode_static_bytes(state: WorldState) -> bytes:
 
 
 def decode_static_bytes(raw: bytes | memoryview) -> dict[str, Any]:
-    """Decode Little-Endian GNS1 binary bytes into 2D numpy arrays."""
+    """Decode Little-Endian GNS2 binary bytes into 2D numpy arrays."""
     mv = memoryview(raw)
     if len(mv) < 16:
-        raise IncompatibleReplayError("Invalid GNS1 payload: shorter than 16 bytes.")
+        raise IncompatibleReplayError("Invalid GNS2 payload: shorter than 16 bytes.")
     magic, ver, _flags, w, h = struct.unpack_from("<4sHHII", mv, 0)
     if magic != STATIC_MAGIC:
         raise IncompatibleReplayError(f"Invalid static magic {magic!r}, expected {STATIC_MAGIC!r}.")
     if ver != STATIC_VERSION:
-        raise IncompatibleReplayError(f"Unsupported GNS1 version {ver}, expected {STATIC_VERSION}.")
+        raise IncompatibleReplayError(f"Unsupported GNS2 version {ver}, expected {STATIC_VERSION}.")
 
     c = w * h
     off = 16
@@ -172,10 +179,10 @@ def decode_static_bytes(raw: bytes | memoryview) -> dict[str, Any]:
     )
     for name, dt in specs:
         if off % dt.itemsize != 0:
-            raise IncompatibleReplayError(f"Unaligned GNS1 offset {off} for {name!r}.")
+            raise IncompatibleReplayError(f"Unaligned GNS2 offset {off} for {name!r}.")
         nbytes = c * dt.itemsize
         if off + nbytes > len(mv):
-            raise IncompatibleReplayError(f"Truncated GNS1 payload at {name!r}.")
+            raise IncompatibleReplayError(f"Truncated GNS2 payload at {name!r}.")
         arr = np.frombuffer(mv[off : off + nbytes], dtype=dt).reshape((h, w)).copy()
         out[name] = arr
         off += nbytes
@@ -191,8 +198,10 @@ def _read_maybe_gzip(path: Path) -> bytes:
     return path.read_bytes()
 
 
-def encode_roster_bytes(roster_rows: dict[int, tuple[int, int, int, int, int, int, int, int, int, int, int, int]]) -> tuple[np.ndarray, bytes]:
-    """Encode sorted roster dict into Little-Endian GNR1 binary format.
+def encode_roster_bytes(
+    roster_rows: dict[int, tuple[int, ...]]
+) -> tuple[np.ndarray, bytes]:
+    """Encode sorted roster dict into Little-Endian GNR2 binary format (7 genes, 2 parents, F, sex, n_hom, n_het).
 
     Returns (sorted_agent_ids_u32, raw_bytes).
     """
@@ -203,48 +212,62 @@ def encode_roster_bytes(roster_rows: dict[int, tuple[int, int, int, int, int, in
         return sorted_aids, hdr
 
     lineage_id = np.empty(m, dtype="<u4")
-    parent_id = np.empty(m, dtype="<i4")
+    parent_a_id = np.empty(m, dtype="<i4")
+    parent_b_id = np.empty(m, dtype="<i4")
     birth_tick = np.empty(m, dtype="<u4")
     generation = np.empty(m, dtype="<u4")
     birth_x = np.empty(m, dtype="<i2")
     birth_y = np.empty(m, dtype="<i2")
-    g0 = np.empty(m, dtype="<u2")
-    g1 = np.empty(m, dtype="<u2")
-    g2 = np.empty(m, dtype="<u2")
-    g3 = np.empty(m, dtype="<u2")
-    g4 = np.empty(m, dtype="<u2")
+    g_cols = [np.empty(m, dtype="<u2") for _ in range(7)]
+    inbreeding_f_q = np.empty(m, dtype="<u2")
     birth_biome = np.empty(m, dtype="u1")
+    sex = np.empty(m, dtype="u1")
+    n_hom = np.empty(m, dtype="u1")
+    n_het = np.empty(m, dtype="u1")
 
     for i, aid in enumerate(sorted_aids):
-        lid, pid, bt, gen, bx, by, q0, q1, q2, q3, q4, bb = roster_rows[int(aid)]
+        row = roster_rows[int(aid)]
+        (
+            lid, pa, pb, bt, gen, bx, by,
+            q0, q1, q2, q3, q4, q5, q6, fq,
+            bb, sx, nh, nht,
+        ) = row
         lineage_id[i] = lid
-        parent_id[i] = pid
+        parent_a_id[i] = pa
+        parent_b_id[i] = pb
         birth_tick[i] = bt
         generation[i] = gen
         birth_x[i] = bx
         birth_y[i] = by
-        g0[i] = q0
-        g1[i] = q1
-        g2[i] = q2
-        g3[i] = q3
-        g4[i] = q4
+        g_cols[0][i] = q0
+        g_cols[1][i] = q1
+        g_cols[2][i] = q2
+        g_cols[3][i] = q3
+        g_cols[4][i] = q4
+        g_cols[5][i] = q5
+        g_cols[6][i] = q6
+        inbreeding_f_q[i] = fq
         birth_biome[i] = bb
+        sex[i] = sx
+        n_hom[i] = nh
+        n_het[i] = nht
 
     parts: list[bytes] = [
         struct.pack("<4sHHII", ROSTER_MAGIC, ROSTER_VERSION, 0, m, 0),
         sorted_aids.tobytes(),
         lineage_id.tobytes(),
-        parent_id.tobytes(),
+        parent_a_id.tobytes(),
+        parent_b_id.tobytes(),
         birth_tick.tobytes(),
         generation.tobytes(),
         birth_x.tobytes(),
         birth_y.tobytes(),
-        g0.tobytes(),
-        g1.tobytes(),
-        g2.tobytes(),
-        g3.tobytes(),
-        g4.tobytes(),
+        *[col.tobytes() for col in g_cols],
+        inbreeding_f_q.tobytes(),
         birth_biome.tobytes(),
+        sex.tobytes(),
+        n_hom.tobytes(),
+        n_het.tobytes(),
     ]
     total = sum(len(p) for p in parts)
     pad = _pad4_bytes(total)
@@ -254,20 +277,21 @@ def encode_roster_bytes(roster_rows: dict[int, tuple[int, int, int, int, int, in
 
 
 def decode_roster_bytes(raw: bytes | memoryview) -> dict[str, np.ndarray]:
-    """Decode Little-Endian GNR1 binary bytes into columnar roster arrays."""
+    """Decode Little-Endian GNR2 binary bytes into columnar roster arrays."""
     mv = memoryview(raw)
     if len(mv) < 16:
-        raise IncompatibleReplayError("Invalid GNR1 payload: shorter than 16 bytes.")
+        raise IncompatibleReplayError("Invalid GNR2 payload: shorter than 16 bytes.")
     magic, ver, _flags, m, _res = struct.unpack_from("<4sHHII", mv, 0)
     if magic != ROSTER_MAGIC:
         raise IncompatibleReplayError(f"Invalid roster magic {magic!r}, expected {ROSTER_MAGIC!r}.")
     if ver != ROSTER_VERSION:
-        raise IncompatibleReplayError(f"Unsupported GNR1 version {ver}, expected {ROSTER_VERSION}.")
+        raise IncompatibleReplayError(f"Unsupported GNR2 version {ver}, expected {ROSTER_VERSION}.")
 
     specs = (
         ("agent_id", np.dtype("<u4")),
         ("lineage_id", np.dtype("<u4")),
-        ("parent_id", np.dtype("<i4")),
+        ("parent_a_id", np.dtype("<i4")),
+        ("parent_b_id", np.dtype("<i4")),
         ("birth_tick", np.dtype("<u4")),
         ("generation", np.dtype("<u4")),
         ("birth_x", np.dtype("<i2")),
@@ -277,7 +301,13 @@ def decode_roster_bytes(raw: bytes | memoryview) -> dict[str, np.ndarray]:
         ("genome_q_2", np.dtype("<u2")),
         ("genome_q_3", np.dtype("<u2")),
         ("genome_q_4", np.dtype("<u2")),
+        ("genome_q_5", np.dtype("<u2")),
+        ("genome_q_6", np.dtype("<u2")),
+        ("inbreeding_f_q", np.dtype("<u2")),
         ("birth_biome", np.dtype("u1")),
+        ("sex", np.dtype("u1")),
+        ("n_hom", np.dtype("u1")),
+        ("n_het", np.dtype("u1")),
     )
     if m == 0:
         return {name: np.empty(0, dtype=dt) for name, dt in specs}
@@ -286,31 +316,33 @@ def decode_roster_bytes(raw: bytes | memoryview) -> dict[str, np.ndarray]:
     out: dict[str, np.ndarray] = {}
     for name, dt in specs:
         if off % dt.itemsize != 0:
-            raise IncompatibleReplayError(f"Unaligned GNR1 offset {off} for {name!r}.")
+            raise IncompatibleReplayError(f"Unaligned GNR2 offset {off} for {name!r}.")
         nbytes = m * dt.itemsize
         if off + nbytes > len(mv):
-            raise IncompatibleReplayError(f"Truncated GNR1 payload at {name!r}.")
+            raise IncompatibleReplayError(f"Truncated GNR2 payload at {name!r}.")
         out[name] = np.frombuffer(mv[off : off + nbytes], dtype=dt).copy()
         off += nbytes
     return out
 
 
 def decode_frames_bytes(raw: bytes | memoryview) -> dict[str, Any]:
-    """Decode Little-Endian GNF1 binary bytes into header, index tables, and list of frame dicts."""
+    """Decode Little-Endian GNF2 binary bytes into header, index tables, and list of frame dicts."""
     mv = memoryview(raw)
-    if len(mv) < 24:
-        raise IncompatibleReplayError("Invalid GNF1 payload: shorter than 24 bytes.")
-    magic, ver, flags, n_frames, w, h, food_scale = struct.unpack_from("<4sHHIIIf", mv, 0)
+    if len(mv) < 28:
+        raise IncompatibleReplayError("Invalid GNF2 payload: shorter than 28 bytes.")
+    magic, ver, flags, n_frames, w, h, food_scale, trail_scale = struct.unpack_from(
+        "<4sHHIIIff", mv, 0
+    )
     if magic != FRAMES_MAGIC:
         raise IncompatibleReplayError(f"Invalid frames magic {magic!r}, expected {FRAMES_MAGIC!r}.")
     if ver != FRAMES_VERSION:
-        raise IncompatibleReplayError(f"Unsupported GNF1 version {ver}, expected {FRAMES_VERSION}.")
+        raise IncompatibleReplayError(f"Unsupported GNF2 version {ver}, expected {FRAMES_VERSION}.")
 
-    off = 24
+    off = 28
     ticks_bytes = n_frames * 4
     offsets_bytes = n_frames * 4
     if off + ticks_bytes + offsets_bytes > len(mv):
-        raise IncompatibleReplayError("Truncated GNF1 index table.")
+        raise IncompatibleReplayError("Truncated GNF2 index table.")
     frame_ticks = np.frombuffer(mv[off : off + ticks_bytes], dtype="<i4").copy()
     off += ticks_bytes
     frame_offsets = np.frombuffer(mv[off : off + offsets_bytes], dtype="<u4").copy()
@@ -321,9 +353,9 @@ def decode_frames_bytes(raw: bytes | memoryview) -> dict[str, Any]:
     for k in range(n_frames):
         foff = int(frame_offsets[k])
         if foff % 4 != 0:
-            raise IncompatibleReplayError(f"Unaligned GNF1 frame {k} offset {foff}.")
+            raise IncompatibleReplayError(f"Unaligned GNF2 frame {k} offset {foff}.")
         if foff + 16 > len(mv):
-            raise IncompatibleReplayError(f"Truncated GNF1 frame {k} header.")
+            raise IncompatibleReplayError(f"Truncated GNF2 frame {k} header.")
         tick, n_alive, fflags, ev_mask, season_s_t = struct.unpack_from("<iIHHf", mv, foff)
         pos = foff + 16
 
@@ -345,6 +377,11 @@ def decode_frames_bytes(raw: bytes | memoryview) -> dict[str, Any]:
             delta_t_q = np.frombuffer(mv[pos : pos + grid_nbytes], dtype="<i2").reshape((h, w)).copy()
             pos += grid_nbytes
             m_r_clim_q = np.frombuffer(mv[pos : pos + grid_nbytes], dtype="<u2").reshape((h, w)).copy()
+            pos += grid_nbytes
+
+        trail_q = None
+        if fflags & FRAME_FLAG_HAS_TRAIL:
+            trail_q = np.frombuffer(mv[pos : pos + grid_nbytes], dtype="<u2").reshape((h, w)).copy()
             pos += grid_nbytes
 
         pos += _pad4_len(pos - foff)
@@ -371,12 +408,12 @@ def decode_frames_bytes(raw: bytes | memoryview) -> dict[str, Any]:
             for name, dt in agent_specs:
                 if pos % dt.itemsize != 0:
                     raise IncompatibleReplayError(
-                        f"Unaligned GNF1 agent column {name!r} at frame {k}, offset {pos}."
+                        f"Unaligned GNF2 agent column {name!r} at frame {k}, offset {pos}."
                     )
                 nbytes = n_alive * dt.itemsize
                 if pos + nbytes > len(mv):
                     raise IncompatibleReplayError(
-                        f"Truncated GNF1 agent column {name!r} at frame {k}."
+                        f"Truncated GNF2 agent column {name!r} at frame {k}."
                     )
                 agents[name] = np.frombuffer(mv[pos : pos + nbytes], dtype=dt).copy()
                 pos += nbytes
@@ -392,6 +429,7 @@ def decode_frames_bytes(raw: bytes | memoryview) -> dict[str, Any]:
                 "k_eff_q": k_eff_q,
                 "delta_t_q": delta_t_q,
                 "m_r_clim_q": m_r_clim_q,
+                "trail_q": trail_q,
                 "agents": agents,
             }
         )
@@ -403,6 +441,7 @@ def decode_frames_bytes(raw: bytes | memoryview) -> dict[str, Any]:
         "width": int(w),
         "height": int(h),
         "food_scale": float(food_scale),
+        "trail_scale": float(trail_scale),
         "frame_ticks": frame_ticks,
         "frame_offsets": frame_offsets,
         "frames": frames,
@@ -410,12 +449,14 @@ def decode_frames_bytes(raw: bytes | memoryview) -> dict[str, Any]:
 
 
 def _frame_body_size(c: int, n_alive: int, fflags: int) -> int:
-    """Compute exact 4-byte-aligned byte length of one encoded GNF1 frame."""
+    """Compute exact 4-byte-aligned byte length of one encoded GNF2 frame."""
     n_grid_u16 = 1
     if fflags & FRAME_FLAG_HAS_K_EFF:
         n_grid_u16 += 1
     if fflags & FRAME_FLAG_HAS_CLIMATE_MAPS:
         n_grid_u16 += 2
+    if fflags & FRAME_FLAG_HAS_TRAIL:
+        n_grid_u16 += 1
     grid_bytes = n_grid_u16 * c * 2
     grid_bytes += _pad4_len(grid_bytes)
     agent_bytes = n_alive * 28
@@ -424,7 +465,7 @@ def _frame_body_size(c: int, n_alive: int, fflags: int) -> int:
 
 
 class ReplayRecorder:
-    """Streams compact replay frames to a temporary spool and writes GNS1/GNR1/GNF1 + ENG-07 on close()."""
+    """Streams compact replay frames to a temporary spool and writes GNS2/GNR2/GNF2 + ENG-07 GND2 on close()."""
 
     def __init__(
         self,
@@ -465,6 +506,7 @@ class ReplayRecorder:
         self.start_tick = int(state.tick)
         self.final_tick = int(state.tick)
         self.food_scale = compute_food_scale(state, config)
+        self.trail_scale = float(max(config.pheromones.trail_max, 1.0))
 
         est_ticks = ticks_to_run if ticks_to_run is not None else max(0, config.horizon - state.tick)
         check_large_replay_guard(
@@ -474,6 +516,7 @@ class ReplayRecorder:
             ticks_to_run=est_ticks,
             stride=self.replay_stride,
             allow_large_replay=self.allow_large_replay,
+            has_trail=bool(config.pheromones.enabled),
         )
 
         # Write static.bin.gz immediately (once per run)
@@ -481,8 +524,8 @@ class ReplayRecorder:
         with gzip.open(self.replay_dir / "static.bin.gz", "wb", compresslevel=GZIP_COMPRESSLEVEL) as f:
             f.write(static_raw)
 
-        # Roster map: agent_id -> (lid, pid, bt, gen, bx, by, q0..q4, bb)
-        self._roster_rows: dict[int, tuple[int, int, int, int, int, int, int, int, int, int, int, int]] = {}
+        # Roster map: agent_id -> (lid, pa, pb, bt, gen, bx, by, q0..q6, fq, bb, sex, n_hom, n_het)
+        self._roster_rows: dict[int, tuple[int, ...]] = {}
         self._frame_ticks: list[int] = []
         self._frame_metas: list[tuple[int, int, int, int, float]] = []  # (tick, n_alive, fflags, ev_mask, s_t)
         self._last_recorded_tick: int = -1
@@ -502,24 +545,29 @@ class ReplayRecorder:
         aid = int(state.agent_id[slot])
         if aid not in self._roster_rows:
             g = state.genome[slot]
-            q0 = int(round(min(1.0, max(0.0, float(g[0]))) * 65535.0))
-            q1 = int(round(min(1.0, max(0.0, float(g[1]))) * 65535.0))
-            q2 = int(round(min(1.0, max(0.0, float(g[2]))) * 65535.0))
-            q3 = int(round(min(1.0, max(0.0, float(g[3]))) * 65535.0))
-            q4 = int(round(min(1.0, max(0.0, float(g[4]))) * 65535.0))
+            qs = [int(round(min(1.0, max(0.0, float(g[k]))) * 65535.0)) for k in range(7)]
+            fq = int(round(min(1.0, max(0.0, float(state.inbreeding_f[slot]))) * 65535.0))
+            nh, nht = count_hom_het(state.chrom_a[slot], state.chrom_b[slot])
             self._roster_rows[aid] = (
                 int(state.lineage_id[slot]),
-                int(state.parent_id[slot]),
+                int(state.parent_a_id[slot]),
+                int(state.parent_b_id[slot]),
                 int(state.birth_tick[slot]),
                 int(state.generation[slot]),
                 int(state.birth_x[slot]),
                 int(state.birth_y[slot]),
-                q0,
-                q1,
-                q2,
-                q3,
-                q4,
+                qs[0],
+                qs[1],
+                qs[2],
+                qs[3],
+                qs[4],
+                qs[5],
+                qs[6],
+                fq,
                 int(state.birth_biome[slot]),
+                int(state.sex[slot]),
+                int(nh),
+                int(nht),
             )
         return aid
 
@@ -633,6 +681,9 @@ class ReplayRecorder:
                 delta_t_buf = dt_buf
                 m_r_clim_buf = mr_buf
 
+        if self.config.pheromones.enabled:
+            fflags |= FRAME_FLAG_HAS_TRAIL
+
         season_s_t = compute_season_multiplier(tick, self.config)
         n_alive = int(state.n_alive)
 
@@ -650,6 +701,11 @@ class ReplayRecorder:
             mr_q = np.rint(np.clip(m_r_clim_buf * 10000.0, 0.0, 65535.0)).astype("<u2")
             grid_parts.append(dt_q.tobytes())
             grid_parts.append(mr_q.tobytes())
+
+        if fflags & FRAME_FLAG_HAS_TRAIL:
+            inv_t_scale = 65535.0 / self.trail_scale
+            trail_q = np.rint(np.clip(state.trail * inv_t_scale, 0.0, 65535.0)).astype("<u2")
+            grid_parts.append(trail_q.tobytes())
 
         grid_blob = b"".join(grid_parts)
         grid_pad = _pad4_bytes(len(grid_blob))
@@ -706,7 +762,7 @@ class ReplayRecorder:
         self._frame_metas.append((tick, n_alive, fflags, ev_mask, season_s_t))
 
     def close(self, state: WorldState | None = None, event_engine: EventEngine | None = None) -> dict[str, Any]:
-        """Finalize spool, remap agent_id -> sorted roster_idx, write GNR1/GNF1/ENG-07 & replay_meta.json."""
+        """Finalize spool, remap agent_id -> sorted roster_idx, write GNR2/GNF2/ENG-07 & replay_meta.json."""
         if self._closed:
             meta_path = self.replay_dir / "replay_meta.json"
             with open(meta_path, "r", encoding="utf-8") as f:
@@ -720,27 +776,27 @@ class ReplayRecorder:
         self._spool_fh.close()
 
         try:
-            # 1. Write sorted roster.bin.gz (GNR1)
+            # 1. Write sorted roster.bin.gz (GNR2)
             sorted_aids, roster_raw = encode_roster_bytes(self._roster_rows)
             with gzip.open(self.replay_dir / "roster.bin.gz", "wb", compresslevel=GZIP_COMPRESSLEVEL) as f:
                 f.write(roster_raw)
 
-            # 2. Compute exact GNF1 header + index table offsets
+            # 2. Compute exact GNF2 header + index table offsets
             n_frames = len(self._frame_metas)
             c = self.width * self.height
-            cur_offset = 24 + 8 * n_frames
+            cur_offset = 28 + 8 * n_frames
             frame_offsets = np.empty(n_frames, dtype="<u4")
             for k, (_t, n_alive, fflags, _ev_mask, _st) in enumerate(self._frame_metas):
                 if cur_offset > 0xFFFFFFFF:
                     raise LargeReplayError(
-                        "Uncompressed GNF1 frames exceeded 4 GB uint32 offset ceiling during close()."
+                        "Uncompressed GNF2 frames exceeded 4 GB uint32 offset ceiling during close()."
                     )
                 frame_offsets[k] = cur_offset
                 cur_offset += _frame_body_size(c, n_alive, fflags)
 
             frame_ticks_arr = np.array(self._frame_ticks, dtype="<i4")
 
-            # 3. Stream-remap spool -> frames.bin.gz (GNF1)
+            # 3. Stream-remap spool -> frames.bin.gz (GNF2)
             with (
                 open(self._spool_path, "rb") as spool_in,
                 gzip.open(
@@ -749,7 +805,7 @@ class ReplayRecorder:
             ):
                 f_out.write(
                     struct.pack(
-                        "<4sHHIIIf",
+                        "<4sHHIIIff",
                         FRAMES_MAGIC,
                         FRAMES_VERSION,
                         0,
@@ -757,6 +813,7 @@ class ReplayRecorder:
                         self.width,
                         self.height,
                         float(self.food_scale),
+                        float(self.trail_scale),
                     )
                 )
                 f_out.write(frame_ticks_arr.tobytes())
@@ -765,8 +822,11 @@ class ReplayRecorder:
                 for tick, n_alive, fflags, ev_mask, season_s_t in self._frame_metas:
                     f_out.write(struct.pack("<iIHHf", tick, n_alive, fflags, ev_mask, float(season_s_t)))
 
-                    n_grid_u16 = 1 + (1 if (fflags & FRAME_FLAG_HAS_K_EFF) else 0) + (
-                        2 if (fflags & FRAME_FLAG_HAS_CLIMATE_MAPS) else 0
+                    n_grid_u16 = (
+                        1
+                        + (1 if (fflags & FRAME_FLAG_HAS_K_EFF) else 0)
+                        + (2 if (fflags & FRAME_FLAG_HAS_CLIMATE_MAPS) else 0)
+                        + (1 if (fflags & FRAME_FLAG_HAS_TRAIL) else 0)
                     )
                     grid_total = n_grid_u16 * c * 2
                     grid_total += _pad4_len(grid_total)
@@ -818,6 +878,11 @@ class ReplayRecorder:
             "final_tick": int(self.final_tick),
             "replay_stride": int(self.replay_stride),
             "n_frames": int(len(self._frame_metas)),
+            "trail_scale": float(self.trail_scale),
+            "pheromones_enabled": bool(cfg.pheromones.enabled),
+            "repro_mode": cfg.reproduction.mode,
+            "aging_mode": cfg.aging.mode,
+            "kin_altruism_enabled": bool(cfg.kin_altruism.enabled),
             "n_roster_agents": int(len(self._roster_rows)),
             "n_decision_records": n_decisions,
             "decisions_format": self.decisions_format,
@@ -853,15 +918,18 @@ class ReplayRecorder:
                 "harvest_span": float(cfg.genetics.harvest_span),
                 "m0": float(cfg.genetics.m0),
                 "c_v": float(cfg.genetics.c_v),
-                "c_s": float(cfg.genetics.c_s),
+                "c_s_load": float(cfg.genetics.c_s_load),
+                "c_s_cap": float(cfg.genetics.c_s_cap),
+                "c_soc": float(cfg.genetics.c_soc),
                 "rest_discount": float(cfg.genetics.rest_discount),
             },
             "lifecycle": {
                 "maturity_age": int(cfg.lifecycle.maturity_age),
                 "senescence_age": int(cfg.lifecycle.senescence_age),
                 "hard_max_age": int(cfg.lifecycle.hard_max_age),
-                "e_repro_threshold": float(cfg.lifecycle.e_repro_threshold),
-                "e_overhead": float(cfg.lifecycle.e_overhead),
+                "e_repro_min": float(cfg.reproduction.e_repro_min),
+                "e_repro_span": float(cfg.reproduction.e_repro_span),
+                "e_overhead": float(cfg.reproduction.e_overhead),
             },
             "decision": {
                 "h_plan": int(cfg.decision.h_plan),
@@ -899,7 +967,7 @@ class ReplayRecorder:
 
 
 class ReplayReader:
-    """Python reader & validator for compact Genesis v0.1c replay directories."""
+    """Python reader & validator for compact Genesis v0.2 replay directories."""
 
     def __init__(self, run_dir: str | Path) -> None:
         self.run_dir = Path(run_dir)

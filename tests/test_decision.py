@@ -22,7 +22,7 @@ def _place_single_agent(
     x: int,
     y: int,
     energy: float,
-    genome: tuple[float, float, float, float, float],
+    genome: tuple[float, float, float, float, float, float, float] = (0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5),
     mem_x: int = -1,
     mem_y: int = -1,
     mem_food: float = 0.0,
@@ -44,8 +44,11 @@ def _place_single_agent(
     state.mem_food[slot] = mem_food
     state.mem_tick[slot] = mem_tick
     state.genome[slot] = np.array(genome, dtype=np.float64)
+    state.repro_cooldown[slot] = 0
+    state.temperament[slot] = np.float32(1.0)
     state.lineage_id[slot] = aid
-    state.parent_id[slot] = -1
+    state.parent_a_id[slot] = -1
+    state.parent_b_id[slot] = -1
     state.generation[slot] = 0
     state.birth_tick[slot] = 0
     state.birth_x[slot] = x
@@ -85,7 +88,7 @@ def test_b1_memory_guides_migration_across_8_cell_arid():
         x=10,
         y=16,
         energy=22.0,
-        genome=(0.5, 0.5, 0.5, 0.5, 0.5),
+        genome=(0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5),
         mem_x=18,
         mem_y=16,
         mem_food=12.0,
@@ -121,7 +124,7 @@ def test_b3_move_never_produces_negative_energy():
         x=8,
         y=8,
         energy=0.75,
-        genome=(0.5, 0.5, 0.5, 0.5, 0.5),
+        genome=(0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5),
     )
 
     step(state)

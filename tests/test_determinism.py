@@ -8,7 +8,7 @@ from genesis.config import SimConfig
 from genesis.core.engine import run
 from genesis.core.genetics import reflect_01
 from genesis.core.rng import (
-    RNG_AGENTS,
+    RNG_SPAWN,
     init_rng_streams,
     rng_next_u64,
     rng_states_from_json_strings,
@@ -19,15 +19,15 @@ from genesis.core.state import compute_state_hash, create_initial_state
 
 def test_xoshiro_json_roundtrip_and_stream_independence():
     st = init_rng_streams(123456789)
-    # Advance stream 3
-    draws_before = [int(rng_next_u64(st, RNG_AGENTS)) for _ in range(10)]
+    # Advance stream 3 (RNG_SPAWN)
+    draws_before = [int(rng_next_u64(st, RNG_SPAWN)) for _ in range(10)]
     encoded = rng_states_to_json_strings(st)
     decoded = rng_states_from_json_strings(encoded)
     assert np.array_equal(st, decoded)
 
     # Next draws must match identically
-    next_a = [int(rng_next_u64(st, RNG_AGENTS)) for _ in range(20)]
-    next_b = [int(rng_next_u64(decoded, RNG_AGENTS)) for _ in range(20)]
+    next_a = [int(rng_next_u64(st, RNG_SPAWN)) for _ in range(20)]
+    next_b = [int(rng_next_u64(decoded, RNG_SPAWN)) for _ in range(20)]
     assert next_a == next_b
     assert draws_before != next_a
 

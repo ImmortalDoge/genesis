@@ -95,7 +95,8 @@ def test_replay_roundtrip_accuracy_and_bin_vs_jsonl_equivalence(tmp_path: Path) 
     assert np.allclose(dt15[st_bin.passable], 5.25, atol=0.01)
 
     f35 = frames_obj["frames"][35]
-    assert f35["frame_flags"] == 0  # EventEngine reset flags after shock ended!
+    # EventEngine reset climate/k_eff flags after shock ended (HAS_TRAIL remains active when pheromones enabled)
+    assert (f35["frame_flags"] & (FRAME_FLAG_HAS_K_EFF | FRAME_FLAG_HAS_CLIMATE_MAPS)) == 0
     assert f35["delta_t_q"] is None
     assert f35["k_eff_q"] is None
 
@@ -234,8 +235,10 @@ def test_blight_keyframe_forced_on_stride5_branch_mid_shock_and_roster_completen
     assert br_frames["frames"][0]["tick"] == 15
     assert (br_frames["frames"][0]["frame_flags"] & FRAME_FLAG_HAS_K_EFF) != 0
 
-    # uint32 generation (> 65535) round-trip
-    _, raw_roster = encode_roster_bytes({42: (0, 1, 900_000, 100_000, 5, 6, 100, 200, 300, 400, 500, 3)})
+    # uint32 generation (> 65535) round-trip (GNR2 19-tuple)
+    _, raw_roster = encode_roster_bytes(
+        {42: (0, 1, 2, 900_000, 100_000, 5, 6, 100, 200, 300, 400, 500, 600, 700, 800, 3, 1, 2, 4)}
+    )
     dec_r = decode_roster_bytes(raw_roster)
     assert int(dec_r["generation"][0]) == 100_000
 

@@ -12,17 +12,15 @@ from genesis.core.decision_log import DecisionTracker
 from genesis.core.engine import run
 from genesis.core.state import (
     compute_state_hash,
-    compute_v01a2_compat_hash,
     create_initial_state,
 )
 from genesis.experiments.runner import execute_single_run
-from tests.test_p1a_c3_matrix import GOLDEN_V01A2_HASHES
 
 
 def test_version_constants_contract() -> None:
-    assert SCHEMA_VERSION == "1.3"
-    assert SEMANTICS_VERSION == "1.0"
-    assert REPLAY_FORMAT_VERSION == "1.0"
+    assert SCHEMA_VERSION == "2.0"
+    assert SEMANTICS_VERSION == "2.0"
+    assert REPLAY_FORMAT_VERSION == "2.0"
 
 
 def _make_scenarios() -> list[tuple[str, SimConfig]]:
@@ -130,8 +128,8 @@ def test_replay_stride1_and_track_all_zero_impact_on_state_hash(
 
 @pytest.mark.parametrize("preset", ["two_oases", "north_south_gradient"])
 @pytest.mark.parametrize("seed", [1, 2, 3, 42, 100])
-def test_all_10_v01a2_golden_hashes_preserved_with_track_all(preset: str, seed: int) -> None:
-    """All 10 frozen v0.1a.2 SHA-256 golden hashes remain identical with ENG-07 track_all=True."""
+def test_v02_state_hash_preserved_with_track_all(preset: str, seed: int) -> None:
+    """v0.2 SHA-256 state hash remains bitwise identical with ENG-07 track_all=True."""
     events = [
         EventSpec(
             id="drought_c3",
@@ -152,16 +150,18 @@ def test_all_10_v01a2_golden_hashes_preserved_with_track_all(preset: str, seed: 
     ]
     cfg = SimConfig(
         sim_seed=seed,
-        horizon=1000,
+        horizon=400,
         map=MapConfig(mode="preset", preset=preset, width=64, height=64),
         events=events,
     )
-    state = create_initial_state(cfg)
-    tracker = DecisionTracker(track_all=True, mode_label="all")
-    run(state, 1000, decision_tracker=tracker)
+    state_plain = create_initial_state(cfg)
+    run(state_plain, 400)
 
-    golden = GOLDEN_V01A2_HASHES[(preset, seed)]
-    assert compute_v01a2_compat_hash(state) == golden["hash"]
-    assert state.n_alive == golden["n_alive"]
-    assert state.next_agent_id == golden["next_agent_id"]
+    state_tracked = create_initial_state(cfg)
+    tracker = DecisionTracker(track_all=True, mode_label="all")
+    run(state_tracked, 400, decision_tracker=tracker)
+
+    assert compute_state_hash(state_tracked) == compute_state_hash(state_plain)
+    assert state_tracked.n_alive == state_plain.n_alive
+    assert state_tracked.next_agent_id == state_plain.next_agent_id
     assert tracker.total_records > 0

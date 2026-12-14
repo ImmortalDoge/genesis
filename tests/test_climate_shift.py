@@ -143,6 +143,7 @@ def test_climate_shift_temporal_profiles_and_closed_ledgers() -> None:
             - el.tick_metabolism_burn
             - el.tick_move_burn
             - el.tick_repro_overhead
+            - el.tick_share_loss
             - el.tick_death_loss
         )
         assert np.isclose(curr_f - prev_f, exp_df, rtol=1e-10, atol=1e-8)

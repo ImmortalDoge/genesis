@@ -64,13 +64,14 @@ def test_closed_food_and_energy_ledgers_every_tick():
             f"actual={curr_food - prev_food}, expected={expected_df}"
         )
 
-        # 2. Per-tick EnergyLedger closure
+        # 2. Per-tick EnergyLedger closure (incl. share_loss from kin altruism)
         expected_de = (
             el.tick_harvested_energy
             + el.tick_external_inflow
             - el.tick_metabolism_burn
             - el.tick_move_burn
             - el.tick_repro_overhead
+            - el.tick_share_loss
             - el.tick_death_loss
         )
         assert np.isclose(curr_energy - prev_energy, expected_de, rtol=1e-10, atol=1e-8), (
@@ -95,6 +96,7 @@ def test_closed_food_and_energy_ledgers_every_tick():
             - el.cum_metabolism_burn
             - el.cum_move_burn
             - el.cum_repro_overhead
+            - el.cum_share_loss
             - el.cum_death_loss
         )
         assert np.isclose(curr_energy, cum_de, rtol=1e-10, atol=1e-8)

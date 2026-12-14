@@ -9,6 +9,10 @@ from genesis.experiments.e1_calibration import (
 from genesis.experiments.e2_selection import run_e2_prime_gradient, run_e2_selection
 from genesis.experiments.e3_drought import run_e3_drought, run_e3_prime_drought_deep
 from genesis.experiments.e4_order import run_e4_order_sensitivity
+from genesis.experiments.e8_inbreeding import run_e8_inbreeding
+from genesis.experiments.e9_repro_strategy import run_e9_repro_strategy
+from genesis.experiments.e10_pheromones import run_e10_pheromones
+from genesis.experiments.e11_aging_grandmother import run_e11_aging_grandmother
 from genesis.experiments.runner import (
     SeriesRunner,
     compute_safe_workers,
@@ -49,6 +53,10 @@ __all__ = [
     "run_e3_drought",
     "run_e3_prime_drought_deep",
     "run_e4_order_sensitivity",
+    "run_e8_inbreeding",
+    "run_e9_repro_strategy",
+    "run_e10_pheromones",
+    "run_e11_aging_grandmother",
     "run_isolated_island",
     "tost_equivalence",
     "within_run_permutation_p",

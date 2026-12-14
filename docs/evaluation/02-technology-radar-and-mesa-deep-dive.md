@@ -1,7 +1,7 @@
 # 2. Сравнительный анализ технологий и углублённый разбор Mesa / Mesa-Frames
 
 > **Дата фиксации версий и первичных источников:** `07.12.2026` (проверено по PyPI API, GitHub API, `crates.io` и исходному коду библиотек в изолированном окружении Python `3.14.10`).  
-> **Связанные материалы:** [01-core-audit.md](01-core-audit.md), [03-architectural-alternatives-and-risks.md](03-architectural-alternatives-and-risks.md), [07_12_26-engine_tech_stack_benchmarks.md](../../reports/07_12_26-engine_tech_stack_benchmarks.md).
+> **Связанные материалы:** [01-core-audit.md](01-core-audit.md), [03-architectural-alternatives-and-risks.md](03-architectural-alternatives-and-risks.md), [07_12_26-engine_tech_stack_benchmarks.md](../reports/07_12_26-engine_tech_stack_benchmarks.md).
 
 ---
 
@@ -60,7 +60,7 @@
 ### 4. NetworkX (`3.7`) — `ASSESS`
 - **Какие проблемы решает:** построение, модификация и структурный анализ графов (компоненты связности, центральность, кратчайшие пути, кластеризация, генераторы синтетических сетей — Watts–Strogatz, Barabási–Albert, Erdős–Rényi).
 - **Где уместен, а где нет:**
-  - **Уместен (с `v0.2` / Эпохи 2–3):** оффлайн-анализ генеалогического графа (инбридинг IBD), анализ структуры торговых маршрутов и генерация/диагностика синтетических финансовых сетей ([09-financial-contagion-lab.md](../../09-financial-contagion-lab.md)).
+  - **Уместен (с `v0.2` / Эпохи 2–3):** оффлайн-анализ генеалогического графа (инбридинг IBD), анализ структуры торговых маршрутов и генерация/диагностика синтетических финансовых сетей ([09-financial-contagion-lab.md](../concepts/09-financial-contagion-lab.md)).
   - **Не уместен в горячем тиковом цикле:** в замерах ([analytics_and_graphs_bench.json](../../research/benchmarks/results/analytics_and_graphs_bench.json)) агрегация по соседям для 10 000 узлов (`deg=12`) в `NetworkX` заняла **`15.02 мс`**, тогда как `scipy.sparse.csr_array` выполнил ту же операцию за **`0.076 мс` (`197.5×` быстрее)**.
 - **Этап внедрения:** `ASSESS` — не добавлять в Эпоху 1 `v0.1a/b/c`; подключить опциональной зависимостью на этапе `v0.2` (родословные/социальные графы) или Эпохи 2–3, храня оперативное состояние связей в компактных массивах / CSR.
 

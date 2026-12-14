@@ -1,5 +1,5 @@
 /**
- * Genesis v0.1c Offline Web Viewer — main application controller.
+ * Genesis v0.2 Offline Web Viewer — main application controller.
  */
 
 import { ChartsRenderer } from "./charts.js";
@@ -16,6 +16,7 @@ const MAP_LAYER_KEYS = [
   "biomes",
   "food_ratio",
   "food_raw",
+  "trail",
   "elevation",
   "temperature",
   "moisture",
@@ -440,6 +441,9 @@ class ViewerApp {
     const dt = frame.deltaTQ ? frame.deltaTQ[idx] * 0.01 : 0.0;
     const tEff = st.temperatureBase[idx] + dt;
     const mr = frame.mRClimQ ? frame.mRClimQ[idx] * 0.0001 : 1.0;
+    const trailTxt = frame.trailQ
+      ? ` | trail: ${((frame.trailQ[idx] / 65535.0) * (frame.trailScale || 10.0)).toFixed(2)}`
+      : "";
 
     let cnt = 0;
     for (let i = 0; i < frame.nAlive; i++) {
@@ -450,7 +454,7 @@ class ViewerApp {
 
     el.textContent =
       `(${hc.x}, ${hc.y}) ${bName}${compTxt}\n` +
-      `food: ${food.toFixed(2)} / ${kEff.toFixed(2)} | agents: ${cnt}/${st.maxDensity[idx]}\n` +
+      `food: ${food.toFixed(2)} / ${kEff.toFixed(2)} | agents: ${cnt}/${st.maxDensity[idx]}${trailTxt}\n` +
       `T: ${tEff.toFixed(1)}°C (ΔT ${dt >= 0 ? "+" : ""}${dt.toFixed(1)}) | m_r: ${mr.toFixed(2)} | elev: ${st.elevation[idx].toFixed(2)}`;
     el.classList.remove("hidden");
   }
@@ -526,7 +530,7 @@ class ViewerApp {
         <span class="kv-k">Space</span><span class="kv-v">Play / Pause</span>
         <span class="kv-k">← / →</span><span class="kv-v">Шаг ±1 кадр</span>
         <span class="kv-k">[ / ]</span><span class="kv-v">Скорость FPS ±5</span>
-        <span class="kv-k">1 .. 8</span><span class="kv-v">Слои карты</span>
+        <span class="kv-k">1 .. 9</span><span class="kv-v">Слои карты</span>
         <span class="kv-k">V</span><span class="kv-v">Вектор / Сетка</span>
         <span class="kv-k">D</span><span class="kv-v">Переключить Diff (A/B)</span>
         <span class="kv-k">R</span><span class="kv-v">Сбросить зум</span>

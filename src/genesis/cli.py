@@ -1,4 +1,4 @@
-"""CLI entry point for Genesis Epoch 1 v0.1c."""
+"""CLI entry point for Genesis Epoch 1 v0.2."""
 
 from __future__ import annotations
 
@@ -23,8 +23,14 @@ from genesis.experiments import (
     run_e3_drought,
     run_e3_prime_drought_deep,
     run_e4_order_sensitivity,
+    run_e8_inbreeding,
+    run_e9_repro_strategy,
+    run_e10_pheromones,
+    run_e11_aging_grandmother,
     run_isolated_island,
 )
+from genesis.handover import export_handover_1_to_2
+from genesis.storage import load_snapshot
 from genesis.worldgen.preview import render_config_map_preview
 
 
@@ -279,9 +285,23 @@ def _cmd_experiment(args: argparse.Namespace) -> None:
         rep = run_climate_ab(out_dir, seeds=seeds, delta_t=args.delta_t, delta_m=args.delta_m, **kw)
     elif args.exp == "isolated_island":
         rep = run_isolated_island(out_dir, seeds=seeds, horizon=args.ticks or 1200, **kw)
+    elif args.exp == "e8":
+        rep = run_e8_inbreeding(out_dir, seeds=seeds, horizon=args.ticks or 2500, **kw)
+    elif args.exp == "e9":
+        rep = run_e9_repro_strategy(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
+    elif args.exp == "e10":
+        rep = run_e10_pheromones(out_dir, seeds=seeds, **kw)
+    elif args.exp == "e11":
+        rep = run_e11_aging_grandmother(out_dir, seeds=seeds, horizon=args.ticks or 1500, **kw)
     else:
         raise ValueError(f"Unknown experiment: {args.exp}")
     print(json.dumps(rep, indent=2, ensure_ascii=False))
+
+
+def _cmd_handover(args: argparse.Namespace) -> None:
+    state = load_snapshot(args.snapshot)
+    meta = export_handover_1_to_2(state, args.out, r_min=args.r_min)
+    print(json.dumps(meta, indent=2, ensure_ascii=False))
 
 
 def _cmd_query(args: argparse.Namespace) -> None:
@@ -375,7 +395,7 @@ def _cmd_plot(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="genesis", description="Genesis Epoch 1 v0.1c CLI")
+    parser = argparse.ArgumentParser(prog="genesis", description="Genesis Epoch 1 v0.2 CLI")
     parser.add_argument(
         "--settings",
         dest="global_settings",
@@ -437,7 +457,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p_exp = sub.add_parser(
         "experiment",
-        help="Run E1..E4, E2', E3', B1_ablation, B2_behavior, climate_ab, or isolated_island",
+        help="Run E1..E4, E2', E3', B1_ablation, B2_behavior, climate_ab, isolated_island, or E8..E11",
     )
     p_exp.add_argument(
         "exp",
@@ -453,6 +473,10 @@ def main(argv: list[str] | None = None) -> None:
             "b2_behavior",
             "climate_ab",
             "isolated_island",
+            "e8",
+            "e9",
+            "e10",
+            "e11",
         ],
     )
     p_exp.add_argument("--out", type=str, required=True)
@@ -477,6 +501,12 @@ def main(argv: list[str] | None = None) -> None:
     p_query.add_argument("--format", type=str, choices=["table", "json", "csv"], default="table")
     _add_settings_arg(p_query)
     p_query.set_defaults(func=_cmd_query)
+
+    p_hand = sub.add_parser("handover", help="Export Epoch 1 -> Epoch 2 Handover bundle from a snapshot")
+    p_hand.add_argument("--snapshot", type=str, required=True, help="Snapshot prefix (without .npz/.json)")
+    p_hand.add_argument("--out", type=str, required=True, help="Output directory for Handover 1->2 bundle")
+    p_hand.add_argument("--r-min", type=float, default=None, help="Minimum Wright relatedness r for alive_kinship_csr")
+    p_hand.set_defaults(func=_cmd_handover)
 
     p_set = sub.add_parser("settings", help="Inspect effective lab_settings.yaml and installed tool capabilities")
     _add_settings_arg(p_set)

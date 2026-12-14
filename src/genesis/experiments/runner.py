@@ -76,7 +76,7 @@ class SeriesRunner:
     cpu_frac: float = 0.8
     max_ram_gb: float = 8.0
     n_workers: int | None = None
-    table_format: str = "csv"
+    table_format: str = "auto"
 
     def __post_init__(self) -> None:
         validate_table_format(self.table_format)

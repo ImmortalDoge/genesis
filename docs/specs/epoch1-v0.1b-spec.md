@@ -1,9 +1,9 @@
 # Genesis Эпоха 1 — Спецификация и план реализации `v0.1b`
 
-> **Статус:** утверждён к реализации в ветке `feat/v0.1b` (`07.12.2026`, с учётом утверждённого [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md) и всех решений раздела 5).  
+> **Статус:** утверждён к реализации в ветке `feat/v0.1b` (`07.12.2026`, с учётом утверждённого [ADR-0001](../adr/0001-simulation-engine-and-technology-stack.md) и всех решений раздела 5).  
 > **Базовая версия:** `genesis-epoch1-v0.1a.2` (`schema_version = 1.2`, `semantics_version = 1.0`, коммит `27287a6`).  
 > **Целевая версия:** `genesis-epoch1-v0.1b` (`schema_version = 1.3`, `semantics_version = 1.0`, `__version__ = "0.1.0b0"`, дата проектирования: `07.12.2026`).  
-> **Связанные документы:** [epoch1-spec.md](epoch1-spec.md), [SIMULATION_REFERENCE.md](SIMULATION_REFERENCE.md), [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md), [04-evolution-plan-and-roadmap-updates.md](docs/evaluation/04-evolution-plan-and-roadmap-updates.md), [reports/README.md](reports/README.md).
+> **Связанные документы:** [epoch1-spec.md](epoch1-spec.md), [SIMULATION_REFERENCE.md](../SIMULATION_REFERENCE.md), [ADR-0001](../adr/0001-simulation-engine-and-technology-stack.md), [04-evolution-plan-and-roadmap-updates.md](../evaluation/04-evolution-plan-and-roadmap-updates.md), [reports/README.md](../reports/README.md).
 
 ---
 
@@ -13,14 +13,14 @@
 1. Многослойный процедурный и гибридный генератор мира (`worldgen/procedural.py` + `worldgen/generator.py`) с сохранением всех 3 пресетов `v0.1a` и визуализацией PNG (`worldgen/preview.py`).
 2. Двухуровневая конфигурация запуска (`basic` + `advanced`) со строгим YAML-валидатором.
 3. Климатический сдвиг (`ΔT`) и событие `climate_shift` в `EventEngine` с честным списанием излишка еды в `cap_clip_loss` и 100% замкнутостью `FoodLedger` и `EnergyLedger`.
-4. **Побитово-совместимый с `v0.1a.2` инженерный пакет оптимизации ядра `P1a + P1a+`** (по утверждённому [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md), `ENG-00`–`ENG-04`, `ENG-06`):
+4. **Побитово-совместимый с `v0.1a.2` инженерный пакет оптимизации ядра `P1a + P1a+`** (по утверждённому [ADR-0001](../adr/0001-simulation-engine-and-technology-stack.md), `ENG-00`–`ENG-04`, `ENG-06`):
    - введение явного поля `semantics_version = "1.0"` (отдельно от `schema_version = "1.3"`) в `manifest.json` и `snapshot.json` (`C2`);
    - `P1a`: упаковка аргументов в `KernelParams(NamedTuple)`, инвариант `alive_by_id[:n_alive]` за $O(N)$, инкрементальный счётчик `lineage_counts` за $O(1)$, кэш `m_ones` в `EventEngine` (только при отсутствии активных событий), однопроходный подсчёт статистики в `@njit`, опциональное расширение пула (`pool_auto_grow: bool = False` по умолчанию с сохранением `max_pool_capacity` и `pool_full_hit`), полные `.npz`-снапшоты (включая статические слои карты) и проверка `@njit(cache=True)`;
    - `P1a+`: предвычисление допустимости и стоимости шага 8 соседей один раз на агента с **точным сохранением формул и порядка обращений к `RNG_AGENTS` из `v0.1a.2`** (`2.55×–2.76×` ускорения на агента при 100% побитовом совпадении траекторий на пресетах);
    - обновление `genesis benchmark` под честный сценарий с активной биологией (`metabolism_enabled = True`), выровненными окнами, 95% ДИ и нормировкой мкс/агент.
 
 **Строго НЕ затрагивается в `v0.1b`:**
-- Биология, генетика, старение Гомперца, размножение, **формулы и порядок обращений к `RNG_AGENTS` в Utility AI** (`core/genetics.py`, семантика `core/decision.py`, формулы агентов в `core/engine.py`) — остаются **побитово идентичными `v0.1a.2`** (`semantics_version = "1.0"`). Все правки физики и семантики ядра (`c_s · energy`, `k_patch`, `repro_strategy`, половое размножение, `P1b`, раздельные потоки PRNG и счётчиковый ГСЧ на агента) отложены единым пакетом в **`v0.2`** (`semantics_version = "2.0"`, см. раздел 10 [epoch1-spec.md](epoch1-spec.md) и [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md)).
+- Биология, генетика, старение Гомперца, размножение, **формулы и порядок обращений к `RNG_AGENTS` в Utility AI** (`core/genetics.py`, семантика `core/decision.py`, формулы агентов в `core/engine.py`) — остаются **побитово идентичными `v0.1a.2`** (`semantics_version = "1.0"`). Все правки физики и семантики ядра (`c_s · energy`, `k_patch`, `repro_strategy`, половое размножение, `P1b`, раздельные потоки PRNG и счётчиковый ГСЧ на агента) отложены единым пакетом в **`v0.2`** (`semantics_version = "2.0"`, см. раздел 10 [epoch1-spec.md](epoch1-spec.md) и [ADR-0001](../adr/0001-simulation-engine-and-technology-stack.md)).
 - Инженерные стандарты неизменны: `@njit(fastmath=False, parallel=False)`, строгий детерминизм по `map_seed` и `sim_seed`, сжатые снапшоты `.npz + .json` без `pickle`, базовые зависимости ядра без `polars`/`duckdb` (аналитические пакеты изолированы в опциональном `genesis[analytics]`, CSV остаётся форматом по умолчанию), лимиты для серий прогонов `≤ 80% CPU` и `≤ 8 ГБ RAM`.
 
 ---
@@ -115,7 +115,7 @@ $$T_{\text{base}}(y, x) = T_{\text{north}} + (T_{\text{south}} - T_{\text{north}
 | `min_passable_frac` | `0.55` | `(0, 1]` | Минимальная доля крупнейшей 8-связной проходимой компоненты |
 
 ### 1.3. Проходимость, вместимость, достижимость спавна и визуализация
-- `k_base`, `r_base`, `max_density`, `move_cost_mult`, `passable` по умолчанию берутся из таблицы [worldgen/biomes.py](src/genesis/worldgen/biomes.py) (`v0.1a.2`); в `advanced` допускаются `biome_overrides` с проверкой инвариантов.
+- `k_base`, `r_base`, `max_density`, `move_cost_mult`, `passable` по умолчанию берутся из таблицы [worldgen/biomes.py](../../src/genesis/worldgen/biomes.py) (`v0.1a.2`); в `advanced` допускаются `biome_overrides` с проверкой инвариантов.
 - **Проверка 8-связности[^conn8] и спавна:**
   - Находятся все 8-связные компоненты проходимых клеток (`passable == True`); выбирается крупнейшая `main_component`.
   - Проверяется, что доля `main_component` $\ge \text{min\_passable\_frac}$ и суммарная вместимость $\sum_{(y,x) \in \text{main}} \text{max\_density}[y,x] \ge 2 \cdot N_0$; при нарушении выбрасывается явная ошибка `MapGenerationError`.
@@ -231,7 +231,7 @@ $$K_{\text{eff}} = \max\!\big(0,\; K_{\text{base}} \cdot m_{K,\text{event}} \cdo
   - `__version__ = "0.1.0b0"`
   - `MODEL_ID = "genesis-epoch1-v0.1b"`
   - `SCHEMA_VERSION = "1.3"` (повышается с `"1.2"`, старые снапшоты отклоняются `IncompatibleSnapshotError`).
-  - `SEMANTICS_VERSION = "1.0"` (новое явное поле в `manifest.json` и `snapshot.json` отдельно от `SCHEMA_VERSION`, по условию `C2` [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md); фиксирует побитовую совместимость физики и порядка PRNG на пресетах с `v0.1a.2`).
+  - `SEMANTICS_VERSION = "1.0"` (новое явное поле в `manifest.json` и `snapshot.json` отдельно от `SCHEMA_VERSION`, по условию `C2` [ADR-0001](../adr/0001-simulation-engine-and-technology-stack.md); фиксирует побитовую совместимость физики и порядка PRNG на пресетах с `v0.1a.2`).
 - **`WorldState`, оптимизации `P1a + P1a+` и сжатые снапшоты (`.npz + .json`, без `pickle`):**
   - `KernelParams(NamedTuple)` для скалярных параметров `@njit`-ядер, `alive_by_id[:n_alive]` ($O(N)$), `lineage_counts` ($O(1)$), однопроходная статистика в `@njit`, кэш `m_ones` при отсутствии активных событий, предвычисление 8 соседей с сохранением порядка `RNG_AGENTS` (`P1a+`), опциональный `pool_auto_grow: bool = False` с сохранением детекции `pool_full_hit` в `Chronicle`, `@njit(cache=True)`.
   - Новые массивы в `MapData`, `WorldState` и `snapshot.npz`: `elevation` (`float64[H, W]`), `temperature_base` (`float64[H, W]`), `moisture` (`float64[H, W]`), `river_mask` (`bool[H, W]`), а также полные статические слои карты `k_base`, `r_base`, `max_density`, `move_cost_mult`, `passable`, плюс `applied_one_shot_events` и `lineage_counts`.
