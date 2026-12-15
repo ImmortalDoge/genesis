@@ -269,6 +269,109 @@ export function decodeSingleFrame(framesIndex, frameIdx) {
   };
 }
 
+function extDtypeItemsize(dt) {
+  if (dt === "f4" || dt === "i4") return 4;
+  if (dt === "u2") return 2;
+  if (dt === "u1") return 1;
+  throw new Error(`Unsupported GNE1 dtype: ${dt}`);
+}
+
+function makeExtTypedArray(buffer, offset, count, dt) {
+  if (dt === "f4") return new Float32Array(buffer, offset, count);
+  if (dt === "u1") return new Uint8Array(buffer, offset, count);
+  if (dt === "i4") return new Int32Array(buffer, offset, count);
+  if (dt === "u2") return new Uint16Array(buffer, offset, count);
+  throw new Error(`Unsupported GNE1 dtype: ${dt}`);
+}
+
+/**
+ * Decode GNE1 sidecar extension overlay index (zero-copy over ArrayBuffer).
+ */
+export function decodeExtReplayIndex(buffer) {
+  if (buffer.byteLength < 28) throw new Error("Truncated GNE1 ext_replay header");
+  const dv = new DataView(buffer);
+  const magic = readMagic(dv, 0);
+  if (magic !== "GNE1") throw new Error(`Bad ext_replay magic: ${magic}`);
+  const version = dv.getUint16(4, true);
+  if (version !== 1) throw new Error(`Unsupported GNE1 version: ${version}`);
+  const nFrames = dv.getUint32(8, true);
+  const width = dv.getUint32(12, true);
+  const height = dv.getUint32(16, true);
+  const catalogLen = dv.getUint32(20, true);
+
+  let off = 28;
+  const catPadded = catalogLen + pad4Len(catalogLen);
+  if (off + catPadded > buffer.byteLength) {
+    throw new Error("Truncated GNE1 catalog JSON");
+  }
+  const catBytes = new Uint8Array(buffer, off, catalogLen);
+  const catalog = JSON.parse(new TextDecoder("utf-8").decode(catBytes));
+  off += catPadded;
+
+  if (off + nFrames * 8 > buffer.byteLength) {
+    throw new Error("Truncated GNE1 frame index table");
+  }
+  const frameTicks = new Int32Array(buffer, off, nFrames);
+  off += nFrames * 4;
+  const frameOffsets = new Uint32Array(buffer, off, nFrames);
+
+  return {
+    buffer,
+    nFrames,
+    width,
+    height,
+    catalog: {
+      grids: catalog.grids || [],
+      agents: catalog.agents || [],
+    },
+    frameTicks,
+    frameOffsets,
+  };
+}
+
+export function decodeExtFrame(extIndex, frameIdx) {
+  if (!extIndex || frameIdx < 0 || frameIdx >= extIndex.nFrames) return null;
+  const { buffer, width, height, catalog, frameOffsets } = extIndex;
+  const c = width * height;
+  const dv = new DataView(buffer);
+  let pos = frameOffsets[frameIdx];
+  if (pos % 4 !== 0 || pos + 8 > buffer.byteLength) {
+    throw new Error(`Invalid GNE1 frame offset ${pos} for frame ${frameIdx}`);
+  }
+
+  const tick = dv.getInt32(pos, true);
+  const nAlive = dv.getUint32(pos + 4, true);
+  pos += 8;
+
+  const grids = {};
+  for (const spec of catalog.grids) {
+    const itemsize = extDtypeItemsize(spec.dtype);
+    const nb = c * itemsize;
+    if (pos + nb > buffer.byteLength) {
+      throw new Error(`Truncated GNE1 grid layer ${spec.name} at frame ${frameIdx}`);
+    }
+    grids[spec.name] = makeExtTypedArray(buffer, pos, c, spec.dtype);
+    pos += nb + pad4Len(nb);
+  }
+
+  const agents = {};
+  for (const spec of catalog.agents) {
+    if (nAlive === 0) {
+      agents[spec.name] = makeExtTypedArray(new ArrayBuffer(0), 0, 0, spec.dtype);
+      continue;
+    }
+    const itemsize = extDtypeItemsize(spec.dtype);
+    const nb = nAlive * itemsize;
+    if (pos + nb > buffer.byteLength) {
+      throw new Error(`Truncated GNE1 agent layer ${spec.name} at frame ${frameIdx}`);
+    }
+    agents[spec.name] = makeExtTypedArray(buffer, pos, nAlive, spec.dtype);
+    pos += nb + pad4Len(nb);
+  }
+
+  return { tick, nAlive, grids, agents };
+}
+
 export function emptyDecisions() {
   return {
     count: 0,

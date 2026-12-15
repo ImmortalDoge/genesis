@@ -1,0 +1,31 @@
+tier: advanced
+sim_seed: 4000
+horizon: 1500
+activation_order: random
+map:
+  width: 64
+  height: 64
+  mode: procedural
+  map_seed: 2026
+  procedural:
+    world_archetype: isolated_island
+    min_island_cells: 36
+    spawn_on_islands: true
+genetics:
+  inbreeding_effect_mode: "off"
+population:
+  initial_count: 200
+  pool_capacity: 20000
+extensions:
+  genetics_ext:
+    enabled: true
+events:
+  - id: dfe_genetic_rescue_t801
+    type: migration
+    start_tick: 801
+    duration: 1
+    region: {kind: component, target: mainland}
+    params:
+      target_region: {kind: component, target: island}
+      count: 4
+      only_healthy: false

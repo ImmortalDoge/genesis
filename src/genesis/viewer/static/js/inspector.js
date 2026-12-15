@@ -118,7 +118,12 @@ export class AgentInspector {
       if (!r.aliveNow) {
         if (
           r.lastDec &&
-          (r.lastDec.outcomeCode === 4 || r.lastDec.outcomeCode === 5 || r.lastDec.outcomeCode === 7)
+          (
+            r.lastDec.outcomeCode === 4 ||
+            r.lastDec.outcomeCode === 5 ||
+            r.lastDec.outcomeCode === 7 ||
+            r.lastDec.outcomeCode === 10
+          )
         ) {
           statusTxt = `умер t=${r.lastDec.tick}`;
         } else {
@@ -219,6 +224,18 @@ export class AgentInspector {
       const compId = source.staticLayers.componentId[ay * source.staticLayers.width + ax];
       const zoneTag = compId > 1 ? `Остров #${compId}` : "Материк";
 
+      let extRows = "";
+      if (frame.extAgents) {
+        const infArr = frame.extAgents["virology.inf_state"];
+        const mhcArr = frame.extAgents["virology.mhc_het"];
+        if (infArr) {
+          const infMap = { 0: "SUSCEPTIBLE (S)", 1: "ACTIVE (I)", 2: "LATENT (L)" };
+          const infLabel = infMap[infArr[pos]] || String(infArr[pos]);
+          const mhcLabel = mhcArr ? (mhcArr[pos] ? "гетерозигота" : "гомозигота") : "—";
+          extRows += `<span class="kv-k">Вирусология / MHC</span><span class="kv-v">${esc(infLabel)} · ${esc(mhcLabel)}</span>`;
+        }
+      }
+
       stateRows = `
         <span class="kv-k">Статус</span><span class="kv-v"><span class="badge badge-ok">жив (${esc(zoneTag)})</span></span>
         <span class="kv-k">Позиция / Heading</span><span class="kv-v">(${ax}, ${ay}) / ${esc(hdgName)}</span>
@@ -226,6 +243,7 @@ export class AgentInspector {
         <span class="kv-k">Возраст</span><span class="kv-v">${age} тик.</span>
         <span class="kv-k">Последнее действие</span><span class="kv-v">${esc(actName)}</span>
         <span class="kv-k">Память</span><span class="kv-v">${esc(memTxt)}</span>
+        ${extRows}
       `;
     } else {
       const lastDec = source.getAgentLastDecisionTick(aid);
@@ -233,6 +251,7 @@ export class AgentInspector {
       if (lastDec && lastDec.outcomeCode === 4) deadReason = `умер от голода @t${lastDec.tick}`;
       else if (lastDec && lastDec.outcomeCode === 5) deadReason = `умер от старости @t${lastDec.tick}`;
       else if (lastDec && lastDec.outcomeCode === 7) deadReason = `умер от генет. груза @t${lastDec.tick}`;
+      else if (lastDec && lastDec.outcomeCode === 10) deadReason = `умер (расширение/патоген) @t${lastDec.tick}`;
       stateRows = `<span class="kv-k">Статус</span><span class="kv-v"><span class="badge badge-dead">${esc(deadReason)}</span></span>`;
     }
 
@@ -286,10 +305,19 @@ export class AgentInspector {
           ${this._renderHistoryTable(hist, frame.tick)}
         </div>
       `;
-    } else if (dec.outcomeCode === 4 || dec.outcomeCode === 5 || dec.outcomeCode === 7) {
+    } else if (
+      dec.outcomeCode === 4 ||
+      dec.outcomeCode === 5 ||
+      dec.outcomeCode === 7 ||
+      dec.outcomeCode === 10
+    ) {
       const reason = dec.outcomeCode === 4
         ? "Голодная смерть (фаза 3)"
-        : (dec.outcomeCode === 7 ? "Ювенильная смерть от генет. груза (фаза 3)" : "Смерть от старения Гомперца (фаза 3)");
+        : (dec.outcomeCode === 7
+          ? "Ювенильная смерть от генет. груза (фаза 3)"
+          : (dec.outcomeCode === 10
+            ? "Смерть от расширения / патогена (фаза 3)"
+            : "Смерть от старения Гомперца (фаза 3)"));
       utilityCard = `
         <div class="info-card">
           <div class="section-title"><span>Utility AI (ENG-07)</span><span class="badge badge-dead">t=${dec.tick}</span></div>

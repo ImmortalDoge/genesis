@@ -27,6 +27,13 @@ from genesis.experiments import (
     run_e9_repro_strategy,
     run_e10_pheromones,
     run_e11_aging_grandmother,
+    run_e12_virology_island,
+    run_e13_red_queen_mhc,
+    run_e14_virulence_tradeoff,
+    run_e15_latency_seasonality,
+    run_e16_dfe_rescue,
+    run_e17_mullers_ratchet,
+    run_ext_benchmarks,
     run_isolated_island,
 )
 from genesis.handover import export_handover_1_to_2
@@ -249,7 +256,10 @@ def _cmd_map_preview(args: argparse.Namespace) -> None:
 
 
 def _cmd_benchmark(args: argparse.Namespace) -> None:
-    res = run_benchmarks(ticks=args.ticks, n_seeds=args.n_seeds)
+    if args.extensions:
+        res = run_ext_benchmarks(ticks=args.ticks, n_seeds=args.n_seeds)
+    else:
+        res = run_benchmarks(ticks=args.ticks, n_seeds=args.n_seeds)
     print(json.dumps(res, indent=2))
 
 
@@ -293,6 +303,18 @@ def _cmd_experiment(args: argparse.Namespace) -> None:
         rep = run_e10_pheromones(out_dir, seeds=seeds, **kw)
     elif args.exp == "e11":
         rep = run_e11_aging_grandmother(out_dir, seeds=seeds, horizon=args.ticks or 1500, **kw)
+    elif args.exp == "e12":
+        rep = run_e12_virology_island(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
+    elif args.exp == "e13":
+        rep = run_e13_red_queen_mhc(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
+    elif args.exp == "e14":
+        rep = run_e14_virulence_tradeoff(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
+    elif args.exp == "e15":
+        rep = run_e15_latency_seasonality(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
+    elif args.exp == "e16":
+        rep = run_e16_dfe_rescue(out_dir, seeds=seeds, horizon=args.ticks or 2500, **kw)
+    elif args.exp == "e17":
+        rep = run_e17_mullers_ratchet(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
     else:
         raise ValueError(f"Unknown experiment: {args.exp}")
     print(json.dumps(rep, indent=2, ensure_ascii=False))
@@ -453,11 +475,16 @@ def main(argv: list[str] | None = None) -> None:
     p_bench = sub.add_parser("benchmark", help="Run active-biology 100 / 1,000 / 10,000 agent benchmarks (95%% CI, us/agent)")
     p_bench.add_argument("--ticks", type=int, default=60)
     p_bench.add_argument("--n-seeds", type=int, default=5)
+    p_bench.add_argument(
+        "--extensions",
+        action="store_true",
+        help="Run ADR-0003 C2-ext 10k-agent extension throughput benchmarks (clean, noop, virology, genetics_ext, joint)",
+    )
     p_bench.set_defaults(func=_cmd_benchmark)
 
     p_exp = sub.add_parser(
         "experiment",
-        help="Run E1..E4, E2', E3', B1_ablation, B2_behavior, climate_ab, isolated_island, or E8..E11",
+        help="Run E1..E4, E2', E3', B1_ablation, B2_behavior, climate_ab, isolated_island, E8..E11, or E12..E17",
     )
     p_exp.add_argument(
         "exp",
@@ -477,6 +504,12 @@ def main(argv: list[str] | None = None) -> None:
             "e9",
             "e10",
             "e11",
+            "e12",
+            "e13",
+            "e14",
+            "e15",
+            "e16",
+            "e17",
         ],
     )
     p_exp.add_argument("--out", type=str, required=True)

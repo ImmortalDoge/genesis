@@ -7,6 +7,8 @@
 import {
   ACTION_COLORS,
   DEFAULT_BIOME_RGB,
+  INF_STATE_COLORS,
+  MHC_HET_COLORS,
   energyColor,
   geneRampCss,
   lineageColor,
@@ -16,6 +18,7 @@ import {
   rampRdYlGn,
   rampTerrain,
   rampTrail,
+  rampVirion,
   rampWaterDepth,
 } from "./colormaps.js";
 import { energyMaxFromGene, visionRadiusFromGene } from "./datasource.js";
@@ -210,6 +213,15 @@ export class WorldCanvasRenderer {
           const tVal = frame.trailQ ? (frame.trailQ[i] / 65535.0) * (frame.trailScale || 10.0) : 0.0;
           const frac = Math.log(1.0 + tVal) / Math.log(1.0 + (frame.trailScale || 10.0));
           rgb = rampTrail(frac);
+        }
+      } else if (layer === "env_virion") {
+        if (!passable) {
+          rgb = bid === 6 ? [22, 54, 98] : [48, 48, 54];
+        } else {
+          const virGrid = frame.extGrids ? frame.extGrids["virology.env_virion"] : null;
+          const vVal = virGrid ? Math.max(0.0, virGrid[i]) : 0.0;
+          const frac = Math.log(1.0 + vVal * 4.0) / Math.log(1.0 + 12.0);
+          rgb = rampVirion(frac);
         }
       } else if (layer === "elevation") {
         rgb = rampTerrain(st.elevation[i]);
@@ -422,6 +434,12 @@ export class WorldCanvasRenderer {
         fill = geneRampCss(Math.min(1, ag.age[i] / maxAge));
       } else if (colorMode === "generation") {
         fill = geneRampCss(Math.min(1, roster.generation[rIdx] / 30.0));
+      } else if (colorMode === "inf_state") {
+        const infArr = frame.extAgents ? frame.extAgents["virology.inf_state"] : null;
+        fill = infArr ? (INF_STATE_COLORS[infArr[i]] || "#8b949e") : "#8b949e";
+      } else if (colorMode === "mhc_het") {
+        const mhcArr = frame.extAgents ? frame.extAgents["virology.mhc_het"] : null;
+        fill = mhcArr ? (MHC_HET_COLORS[mhcArr[i]] || "#8b949e") : "#8b949e";
       }
 
       const isIsland = markIsland && st.componentId[cellIdx] > 1;

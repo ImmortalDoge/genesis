@@ -69,6 +69,8 @@ def sexual_matching_phase_kernel(
     ibd_nodes: np.ndarray,
     ibd_phi: np.ndarray,
     p: KernelParams,
+    ports_active: bool,
+    ext_mate_eligible: np.ndarray,
 ) -> int:
     """Phase 4b: O(N) 1-ring sexual pair matching with G1 no-corner-cutting and optional avoid_close_kin.
 
@@ -82,6 +84,9 @@ def sexual_matching_phase_kernel(
         mate_slot[slot] = np.int32(-1)
         repro_paired_done[slot] = False
         if not alive[slot]:
+            mate_ready[slot] = False
+            continue
+        if ports_active and not ext_mate_eligible[slot]:
             mate_ready[slot] = False
             continue
         a = int(age[slot])

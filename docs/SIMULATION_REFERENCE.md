@@ -203,10 +203,23 @@ $$m(g) = m_0 + c_v \cdot R_{\text{cont}}^{1.5} + c_s \cdot E_{\max}$$
 
 ### 6.4. Замкнутые тождества учёта (проверяются с `rtol=1e-10, atol=1e-8`)
 1. **Карта (`FoodLedger`):**
-   $$\sum F_t - \sum F_{t-1} = \text{regen}_t - \text{harvested}_t - \text{cap\_clip\_loss}_t - \text{shock\_loss}_t$$
+   $$\sum F_t - \sum F_{t-1} = \text{regen}_t - \text{harvested}_t - \text{cap\_clip\_loss}_t - \text{shock\_loss}_t + \text{ext\_food\_inflow}_t - \text{ext\_food\_outflow}_t$$
 2. **Энергия популяции (`EnergyLedger`):**
-   $$\sum E_t - \sum E_{t-1} = \text{conv\_eff} \cdot \text{harvested}_t + \text{external\_inflow}_t - \text{metabolism\_burn}_t - \text{move\_burn}_t - \text{repro\_overhead}_t - \text{death\_loss}_t$$
-   На тике `0`: $\sum E_0 = \text{external\_inflow}_0$; при $t \ge 1$ в `v0.1a.x` всегда $\text{external\_inflow}_t = 0$.
+   $$\sum E_t - \sum E_{t-1} = \text{conv\_eff} \cdot \text{harvested}_t + \text{external\_inflow}_t - \text{metabolism\_burn}_t - \text{move\_burn}_t - \text{repro\_overhead}_t - \text{share\_loss}_t - \text{death\_loss}_t - \text{ext\_energy\_drain}_t$$
+   На тике `0`: $\sum E_0 = \text{external\_inflow}_0$; при выключенных расширениях (`extensions: {}`) все `ext_*` строго равны `0.0`.
+
+---
+
+## 7. Каркас фазовых расширений `genesis.extensions` (`ADR-0003 v1.1`, `v0.3`)
+
+Начиная с `v0.3` ([ADR-0003](adr/0003-extension-kernel-architecture.md)), Эпоха 1 поддерживает подключаемые `@njit`-расширения без оверхеда на `fast-path` (`ports_active = False` при пустой секции `extensions`):
+
+- **Порты связи (`CouplingPorts`) и батч-жизненный цикл (`TickLifecycleBuffers`):** 5 фазовых хуков тика (`on_pre_environment` → `on_post_actions`), двухшаговое списание энергии фазы 3 (`STARV → EXT → LOAD → GOMPERTZ`), `OUTCOME_DIED_EXT = 10` в ENG-07, доменная изоляция PRNG (`ext_global_u64` + блоки `SplitMix64 purpose` `[ext_id×10⁶ .. (ext_id+1)×10⁶−1]`), снапшоты `schema_version = 2.0` (`ext__{name}__{key}` + `on_branch_attach`) и sidecar-реплей `ext_replay.bin.gz` (`GNE1`) для Web Viewer.
+- **Универсальные события `V0` (`events.py`):** `region.kind = "component"` (`mainland`/`island`/`<int>`), базовое one-shot событие `migration` (с фильтром `only_healthy`) и маршрутизация `ext:<name>:<kind>`.
+- **Встроенные научные расширения:**
+  - **`virology` (`ext_id = 1`, `priority = 300`, [ext-virology-spec.md](specs/ext-virology-spec.md)):** диплоидный 64-битный MHC, 2D внутрихозяинная динамика `(V_t, imm_act)`, 4-слотовая память, внеклеточные вирионы `env_virion[H, W]`, антигенный дрейф и trade-off вирулентности (`V2`), латентность, ERV и опциональный безопасный HGT (`V3`), визуализация `GNE1` и серии `E12–E15`.
+  - **`genetics_ext` (`ext_id = 4`, `priority = 200`, [ext-genetics-dfe-spec.md](specs/ext-genetics-dfe-spec.md)):** 128-битный 2-классовый DFE (`lethal_a/b` для *Genetic Purging* + `mild_a/b` для *Drift / Meltdown / Muller's Ratchet / Genetic Rescue*), защита от двойного счёта с базовым `inbreeding_effect_mode` и серии `E16–E17`.
+- **Научный отчёт верификации `v0.3`:** [15_12_26-v03_virology_and_dfe_experiments.md](reports/15_12_26-v03_virology_and_dfe_experiments.md).
 
 ---
 

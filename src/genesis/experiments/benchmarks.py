@@ -113,3 +113,133 @@ def run_benchmarks(ticks: int = 60, n_seeds: int = 5) -> list[dict[str, Any]]:
         with ProcessPoolExecutor(max_workers=1, mp_context=ctx) as ex:
             results.append(ex.submit(_bench_subprocess_worker, case).result())
     return results
+
+
+def _ext_bench_subprocess_worker(args: tuple[str, dict[str, Any], str, int, int, int]) -> dict[str, Any]:
+    label, extensions_cfg, inb_mode, n0, ticks, n_seeds = args
+    # Warm up JIT for this exact extension combination
+    warm_cfg = SimConfig(
+        sim_seed=0,
+        population=PopulationConfig(initial_count=50),
+        extensions=extensions_cfg,
+    )
+    warm_cfg.genetics.inbreeding_effect_mode = inb_mode
+    warm = create_initial_state(warm_cfg)
+    run(warm, 5)
+
+    seeds = [100 + i for i in range(max(2, n_seeds))]
+    per_seed_tps: list[float] = []
+    per_seed_tps_10k: list[float] = []
+    per_seed_us: list[float] = []
+    per_seed_pop: list[float] = []
+
+    for s in seeds:
+        cap = max(25_000, n0 * 2 + 2048)
+        cfg = SimConfig(
+            sim_seed=s,
+            map=MapConfig(width=256, height=256, mode="preset", preset="uniform_control"),
+            population=PopulationConfig(
+                initial_count=n0,
+                pool_capacity=cap,
+                pool_auto_grow=True,
+                max_pool_capacity=max(120_000, cap * 2),
+            ),
+            extensions=extensions_cfg,
+        )
+        cfg.genetics.inbreeding_effect_mode = inb_mode
+        state = create_initial_state(cfg)
+
+        t0 = time.perf_counter()
+        hist = run(state, ticks, collect_gene_stats=True)
+        dt = time.perf_counter() - t0
+        mean_pop = float(np.mean([h.n_alive for h in hist])) if hist else float(n0)
+        tps = ticks / dt if dt > 0 else float("inf")
+        us_agent = (dt * 1e6) / max(ticks * mean_pop, 1.0)
+        tps_10k = 1e6 / (us_agent * 10_000.0) if us_agent > 0 else float("inf")
+        per_seed_tps.append(tps)
+        per_seed_tps_10k.append(tps_10k)
+        per_seed_us.append(us_agent)
+        per_seed_pop.append(mean_pop)
+
+    tps_arr = np.asarray(per_seed_tps, dtype=np.float64)
+    tps10k_arr = np.asarray(per_seed_tps_10k, dtype=np.float64)
+    us_arr = np.asarray(per_seed_us, dtype=np.float64)
+    t_crit = float(sp_stats.t.ppf(0.975, df=tps_arr.size - 1))
+    tps_mean = float(np.mean(tps_arr))
+    tps_se = float(np.std(tps_arr, ddof=1) / np.sqrt(tps_arr.size))
+    tps10k_mean = float(np.mean(tps10k_arr))
+    tps10k_se = float(np.std(tps10k_arr, ddof=1) / np.sqrt(tps10k_arr.size))
+    us_mean = float(np.mean(us_arr))
+    us_se = float(np.std(us_arr, ddof=1) / np.sqrt(us_arr.size))
+    rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    tps_ci_lo = tps_mean - t_crit * tps_se
+    tps_ci_hi = tps_mean + t_crit * tps_se
+    tps10k_ci_lo = tps10k_mean - t_crit * tps10k_se
+    tps10k_ci_hi = tps10k_mean + t_crit * tps10k_se
+    return {
+        "case": label,
+        "start_pop": n0,
+        "mean_pop": round(float(np.mean(per_seed_pop)), 1),
+        "ticks": ticks,
+        "n_seeds": len(seeds),
+        "ticks_per_sec_mean": round(tps_mean, 2),
+        "ticks_per_sec_ci95": [round(tps_ci_lo, 2), round(tps_ci_hi, 2)],
+        "ticks_per_sec_10k_mean": round(tps10k_mean, 2),
+        "ticks_per_sec_10k_ci95": [round(tps10k_ci_lo, 2), round(tps10k_ci_hi, 2)],
+        "us_per_agent_mean": round(us_mean, 4),
+        "us_per_agent_ci95": [round(us_mean - t_crit * us_se, 4), round(us_mean + t_crit * us_se, 4)],
+        "rss_mb": round(rss_mb, 1),
+        "passes_c2_ext_gate_15tps": bool(tps10k_ci_lo >= 15.0),
+    }
+
+
+def run_ext_benchmarks(ticks: int = 40, n_seeds: int = 5, n_agents: int = 10_000) -> list[dict[str, Any]]:
+    """ADR-0003 C2-ext throughput benchmarks normalized to 10k agents (clean, noop, virology V2/V3, genetics_ext, joint)."""
+    init_inf = max(200, n_agents // 10)  # 10% initial active prevalence for realistic epidemic load
+    cases: list[tuple[str, dict[str, Any], str, int, int, int]] = [
+        ("clean_v02_fastpath", {}, "recessive_load", n_agents, ticks, n_seeds),
+        ("ext_noop", {"noop": {"enabled": True}}, "recessive_load", n_agents, ticks, n_seeds),
+        (
+            "ext_virology_v2",
+            {"virology": {"enabled": True, "init_infected": init_inf, "evolution_enabled": True}},
+            "recessive_load",
+            n_agents,
+            ticks,
+            n_seeds,
+        ),
+        (
+            "ext_virology_v3",
+            {
+                "virology": {
+                    "enabled": True,
+                    "init_infected": init_inf,
+                    "init_latency": 0.25,
+                    "evolution_enabled": True,
+                    "latency_enabled": True,
+                    "erv_enabled": True,
+                }
+            },
+            "recessive_load",
+            n_agents,
+            ticks,
+            n_seeds,
+        ),
+        ("ext_genetics_dfe", {"genetics_ext": {"enabled": True}}, "off", n_agents, ticks, n_seeds),
+        (
+            "ext_joint_genetics_virology",
+            {
+                "genetics_ext": {"enabled": True},
+                "virology": {"enabled": True, "init_infected": init_inf, "evolution_enabled": True},
+            },
+            "off",
+            n_agents,
+            ticks,
+            n_seeds,
+        ),
+    ]
+    ctx = mp.get_context("spawn")
+    results: list[dict[str, Any]] = []
+    for case in cases:
+        with ProcessPoolExecutor(max_workers=1, mp_context=ctx) as ex:
+            results.append(ex.submit(_ext_bench_subprocess_worker, case).result())
+    return results

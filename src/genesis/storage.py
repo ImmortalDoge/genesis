@@ -9,7 +9,7 @@ import platform
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import numba
 import numpy as np
@@ -52,66 +52,85 @@ def save_snapshot(state: WorldState, prefix: str | Path) -> tuple[Path, Path, st
 
     state_hash = compute_state_hash(state)
 
-    np.savez_compressed(
-        npz_path,
+    has_ext = bool(state.extensions)
+    npz_payload: dict[str, np.ndarray] = {
         # Full static map layers (ENG-03, C3 #2/#3)
-        biome_id=state.biome_id,
-        k_base=state.k_base,
-        r_base=state.r_base,
-        max_density=state.max_density,
-        move_cost_mult=state.move_cost_mult,
-        passable=state.passable,
-        elevation=state.elevation,
-        temperature_base=state.temperature_base,
-        moisture=state.moisture,
-        river_mask=state.river_mask,
-        component_id=state.component_id,
+        "biome_id": state.biome_id,
+        "k_base": state.k_base,
+        "r_base": state.r_base,
+        "max_density": state.max_density,
+        "move_cost_mult": state.move_cost_mult,
+        "passable": state.passable,
+        "elevation": state.elevation,
+        "temperature_base": state.temperature_base,
+        "moisture": state.moisture,
+        "river_mask": state.river_mask,
+        "component_id": state.component_id,
         # Dynamic map layers
-        food=state.food,
-        k_eff=state.k_eff,
-        r_eff=state.r_eff,
-        agent_count=state.agent_count,
-        trail=state.trail,
+        "food": state.food,
+        "k_eff": state.k_eff,
+        "r_eff": state.r_eff,
+        "agent_count": state.agent_count,
+        "trail": state.trail,
         # Agent SoA pool
-        agent_id=state.agent_id,
-        alive=state.alive,
-        x=state.x,
-        y=state.y,
-        energy=state.energy,
-        age=state.age,
-        last_action=state.last_action,
-        heading=state.heading,
-        mem_x=state.mem_x,
-        mem_y=state.mem_y,
-        mem_food=state.mem_food,
-        mem_tick=state.mem_tick,
-        genome=state.genome,
-        sex=state.sex,
-        repro_cooldown=state.repro_cooldown,
-        temperament=state.temperament,
-        lineage_id=state.lineage_id,
-        parent_a_id=state.parent_a_id,
-        parent_b_id=state.parent_b_id,
-        inbreeding_f=state.inbreeding_f,
-        chrom_a=state.chrom_a,
-        chrom_b=state.chrom_b,
-        generation=state.generation,
-        birth_tick=state.birth_tick,
-        birth_x=state.birth_x,
-        birth_y=state.birth_y,
-        birth_biome=state.birth_biome,
+        "agent_id": state.agent_id,
+        "alive": state.alive,
+        "x": state.x,
+        "y": state.y,
+        "energy": state.energy,
+        "age": state.age,
+        "last_action": state.last_action,
+        "heading": state.heading,
+        "mem_x": state.mem_x,
+        "mem_y": state.mem_y,
+        "mem_food": state.mem_food,
+        "mem_tick": state.mem_tick,
+        "genome": state.genome,
+        "sex": state.sex,
+        "repro_cooldown": state.repro_cooldown,
+        "temperament": state.temperament,
+        "lineage_id": state.lineage_id,
+        "parent_a_id": state.parent_a_id,
+        "parent_b_id": state.parent_b_id,
+        "inbreeding_f": state.inbreeding_f,
+        "chrom_a": state.chrom_a,
+        "chrom_b": state.chrom_b,
+        "generation": state.generation,
+        "birth_tick": state.birth_tick,
+        "birth_x": state.birth_x,
+        "birth_y": state.birth_y,
+        "birth_biome": state.birth_biome,
         # PedigreeTable strictly [:next_agent_id] (§3.2)
-        ped_parent_a=state.ped_parent_a[: state.next_agent_id],
-        ped_parent_b=state.ped_parent_b[: state.next_agent_id],
-        ped_f=state.ped_f[: state.next_agent_id],
+        "ped_parent_a": state.ped_parent_a[: state.next_agent_id],
+        "ped_parent_b": state.ped_parent_b[: state.next_agent_id],
+        "ped_f": state.ped_f[: state.next_agent_id],
         # Pool & lineage bookkeeping + PRNG
-        free_slots=state.free_slots,
-        alive_by_id=state.alive_by_id[: state.n_alive],
-        lineage_counts=state.lineage_counts,
-        rng_states=state.rng_states,
-    )
+        "free_slots": state.free_slots,
+        "alive_by_id": state.alive_by_id[: state.n_alive],
+        "lineage_counts": state.lineage_counts,
+        "rng_states": state.rng_states,
+    }
+    ext_meta_block: dict[str, Any] = {}
+    if has_ext:
+        for name in sorted(state.extensions.keys()):
+            ext_state = state.extensions[name]
+            array_keys = sorted(ext_state.arrays.keys())
+            for k in array_keys:
+                if "__" in k:
+                    raise ValueError(f"Extension {name!r} array key must not contain '__': {k!r}")
+                npz_payload[f"ext__{name}__{k}"] = ext_state.arrays[k]
+            ext_meta_block[name] = {
+                "name": ext_state.name,
+                "ext_id": int(ext_state.ext_id),
+                "version": str(ext_state.version),
+                "state_schema_version": str(ext_state.state_schema_version),
+                "array_keys": array_keys,
+                "meta": dict(ext_state.meta),
+            }
 
-    meta = {
+    np.savez_compressed(npz_path, **npz_payload)
+
+    meta: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "semantics_version": SEMANTICS_VERSION,
         "model_id": MODEL_ID,
@@ -126,12 +145,16 @@ def save_snapshot(state: WorldState, prefix: str | Path) -> tuple[Path, Path, st
         "config": state.config.to_dict(),
         "rng_states": rng_states_to_json_strings(state.rng_states),
         "applied_one_shot_events": list(state.applied_one_shot_events),
-        "food_ledger": state.food_ledger.__dict__,
-        "energy_ledger": state.energy_ledger.__dict__,
+        "food_ledger": state.food_ledger.to_dict(include_ext=has_ext),
+        "energy_ledger": state.energy_ledger.to_dict(include_ext=has_ext),
         "state_hash_sha256": state_hash,
     }
+    if has_ext:
+        meta["extensions"] = ext_meta_block
+        if state._ext_runtime is not None:
+            meta["active_extensions"] = state._ext_runtime.active_extensions_manifest()
     with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(meta, f, indent=2, ensure_ascii=False)
+        json.dump(meta, f, indent=2, ensure_ascii=False, allow_nan=False)
 
     return npz_path, json_path, state_hash
 
@@ -151,7 +174,7 @@ def load_snapshot(prefix: str | Path) -> WorldState:
             f"Snapshot schema_version {ver!r} != current {SCHEMA_VERSION!r}."
         )
 
-    cfg = SimConfig.from_dict(meta["config"])
+    cfg = SimConfig.from_dict(meta["config"], validate_extensions=False)
 
     with np.load(npz_path) as data:
         rng_npz = data["rng_states"].astype(np.uint64).copy()
@@ -261,6 +284,83 @@ def load_snapshot(prefix: str | Path) -> WorldState:
         if not has_alive_by_id and n_alive > 0:
             rebuild_bookkeeping(state)
 
+        # ADR-0003 §3.6: restore extension states and validate ext_id / state_schema_version
+        ext_meta_map = meta.get("extensions")
+        if ext_meta_map:
+            from genesis.extensions.registry import REGISTRY, build_extension_runtime
+
+            raw_exts = cfg.extensions or {}
+            for name in sorted(ext_meta_map.keys()):
+                em = ext_meta_map[name]
+                raw_cfg = raw_exts.get(name, {}) if isinstance(raw_exts, dict) else {}
+                class_path = raw_cfg.get("class_path") if isinstance(raw_cfg, dict) else None
+                try:
+                    ext = REGISTRY.get(name, class_path=class_path)
+                except ValueError as exc:
+                    raise IncompatibleSnapshotError(
+                        f"Snapshot requires unregistered extension {name!r}: {exc}"
+                    ) from exc
+                snap_ext_id = int(em["ext_id"])
+                snap_schema = str(em["state_schema_version"])
+                if snap_ext_id != int(ext.ext_id):
+                    raise IncompatibleSnapshotError(
+                        f"Snapshot extension {name!r} ext_id={snap_ext_id} != runtime ext_id={ext.ext_id}."
+                    )
+                if snap_schema != str(ext.state_schema_version):
+                    raise IncompatibleSnapshotError(
+                        f"Snapshot extension {name!r} state_schema_version={snap_schema!r} "
+                        f"!= runtime {ext.state_schema_version!r}."
+                    )
+                cfg_body = (
+                    {k: v for k, v in raw_cfg.items() if k not in ("enabled", "class_path")}
+                    if isinstance(raw_cfg, dict)
+                    else {}
+                )
+                ext_cfg = ext.parse_config(cfg_body)
+                ext_state = ext.create_state(state, ext_cfg)
+                ext_state.version = str(em.get("version", ext.version))
+                ext_state.meta = dict(em.get("meta", {}))
+                ext_state.arrays = {}
+                prefix_str = f"ext__{name}__"
+                array_keys = em.get("array_keys")
+                if array_keys is None:
+                    array_keys = sorted(
+                        k[len(prefix_str) :] for k in data.files if k.startswith(prefix_str)
+                    )
+                for ak in array_keys:
+                    npz_key = f"{prefix_str}{ak}"
+                    if npz_key not in data:
+                        raise IncompatibleSnapshotError(
+                            f"Snapshot missing extension array {npz_key!r} for extension {name!r}."
+                        )
+                    ext_state.arrays[ak] = data[npz_key].copy()
+                for req_k in ext_state.agent_array_defaults:
+                    if req_k not in ext_state.arrays:
+                        raise IncompatibleSnapshotError(
+                            f"Snapshot extension {name!r} missing required agent array {req_k!r}."
+                        )
+                try:
+                    ext_state.validate_agent_lengths(state.cap)
+                except ValueError as exc:
+                    raise IncompatibleSnapshotError(str(exc)) from exc
+                ext.restore_scratch(state, ext_state, ext_cfg)
+                state.extensions[name] = ext_state
+            try:
+                cfg.validate(validate_extensions=True)
+            except ValueError as exc:
+                raise IncompatibleSnapshotError(
+                    f"Snapshot extension configuration is incompatible with current runtime: {exc}"
+                ) from exc
+            if cfg.has_active_extensions():
+                state._ext_runtime = build_extension_runtime(state)
+        elif cfg.extensions:
+            try:
+                cfg.validate(validate_extensions=True)
+            except ValueError as exc:
+                raise IncompatibleSnapshotError(
+                    f"Snapshot extension configuration is incompatible with current runtime: {exc}"
+                ) from exc
+
     expected_hash = meta.get("state_hash_sha256")
     actual_hash = compute_state_hash(state)
     if expected_hash is not None and actual_hash != expected_hash:
@@ -311,7 +411,7 @@ def build_run_manifest(
     parent_snapshot_sha256: str | None = None,
     lockfile_path: str | Path = "requirements.lock",
 ) -> dict[str, Any]:
-    return {
+    manifest: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "semantics_version": SEMANTICS_VERSION,
         "model_id": MODEL_ID,
@@ -355,6 +455,14 @@ def build_run_manifest(
             "static biome_id during climate_shift (only K_eff and r_eff respond)",
         ],
     }
+    if config.has_active_extensions():
+        from genesis.extensions.base import ExtensionRuntime
+        from genesis.extensions.registry import REGISTRY
+
+        entries = REGISTRY.resolve_active_entries(config, validate_cross=False)
+        tmp_rt = ExtensionRuntime(entries=entries, height=1, width=1, cap=1)
+        manifest["active_extensions"] = tmp_rt.active_extensions_manifest()
+    return manifest
 
 
 def save_json(data: dict[str, Any], path: str | Path) -> None:
@@ -454,12 +562,22 @@ def extract_metrics_row(state: WorldState, stats: TickStats) -> dict[str, Any]:
         for name in GENE_NAMES:
             row[f"mean_{name}"] = ""
             row[f"std_{name}"] = ""
+    if state.extensions or stats.ext_metrics:
+        row["deaths_ext"] = int(stats.deaths_ext)
+        row["ext_energy_drain"] = round(float(stats.ext_energy_drain), 6)
+        for k, v in stats.ext_metrics.items():
+            row[k] = round(float(v), 6) if isinstance(v, float) else v
     return row
 
 
-def write_metrics_csv(rows: list[dict[str, Any]], path: str | Path) -> None:
+def write_metrics_csv(
+    rows: list[dict[str, Any]],
+    path: str | Path,
+    fieldnames: Sequence[str] | None = None,
+) -> None:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
+    cols = list(METRICS_COLUMNS) if fieldnames is None else list(fieldnames)
     with open(path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=METRICS_COLUMNS)
+        writer = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)

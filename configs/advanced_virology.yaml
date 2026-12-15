@@ -1,0 +1,43 @@
+tier: advanced
+sim_seed: 3000
+horizon: 1200
+activation_order: random
+map:
+  width: 96
+  height: 96
+  mode: procedural
+  map_seed: 2026
+  procedural:
+    world_archetype: isolated_island
+    min_island_cells: 80
+    spawn_on_islands: true
+population:
+  initial_count: 300
+  pool_capacity: 20000
+extensions:
+  virology:
+    enabled: true
+    init_infected: 0
+    evolution_enabled: true
+events:
+  - id: genetic_rescue_t401
+    type: migration
+    start_tick: 401
+    duration: 1
+    region: {kind: component, target: mainland}
+    params:
+      target_region: {kind: component, target: island}
+      count: 4
+      only_healthy: true
+  - id: mainland_outbreak_t501
+    type: ext:virology:seed_outbreak
+    start_tick: 501
+    duration: 1
+    region: {kind: component, target: mainland}
+    params: {count: 5, strain_id: 1, virulence: 0.45}
+  - id: island_outbreak_t501
+    type: ext:virology:seed_outbreak
+    start_tick: 501
+    duration: 1
+    region: {kind: component, target: island}
+    params: {count: 3, strain_id: 2, virulence: 0.45}

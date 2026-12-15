@@ -28,8 +28,12 @@ function drawShockBands(ctx, events, minTick, maxTick, padL, plotW, padT, plotH)
   const span = maxTick - minTick;
   for (const ev of events) {
     const t0 = Math.max(minTick, ev.start_tick);
+    const isOneShot =
+      ev.type === "blight" ||
+      ev.type === "migration" ||
+      (typeof ev.type === "string" && ev.type.startsWith("ext:") && Number(ev.duration || 1) <= 1);
     let t1;
-    if (ev.type === "blight") t1 = t0 + Math.max(1, span * 0.008);
+    if (isOneShot) t1 = t0 + Math.max(1, span * 0.008);
     else if (ev.params?.permanent) t1 = maxTick;
     else t1 = Math.min(maxTick, ev.start_tick + ev.duration + Number(ev.params?.recovery_ticks || 0));
     if (t1 < minTick || t0 > maxTick) continue;
@@ -40,7 +44,11 @@ function drawShockBands(ctx, events, minTick, maxTick, padL, plotW, padT, plotH)
         ? "rgba(188, 140, 255, 0.14)"
         : ev.type === "blight"
           ? "rgba(248, 81, 73, 0.25)"
-          : "rgba(240, 136, 62, 0.14)";
+          : ev.type === "migration"
+            ? "rgba(57, 197, 207, 0.28)"
+            : (typeof ev.type === "string" && ev.type.startsWith("ext:"))
+              ? "rgba(255, 59, 92, 0.26)"
+              : "rgba(240, 136, 62, 0.14)";
     ctx.fillRect(x0, padT, Math.max(2, x1 - x0), plotH);
   }
 }

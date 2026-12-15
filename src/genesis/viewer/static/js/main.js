@@ -22,6 +22,7 @@ const MAP_LAYER_KEYS = [
   "moisture",
   "climate_mr",
   "climate_dt",
+  "env_virion",
 ];
 
 class ViewerApp {
@@ -264,11 +265,18 @@ class ViewerApp {
         this.renderAll();
       }
       else if (ev.key === "d" || ev.key === "D") { if (this.mode === "compare") this._toggleDiff(); }
-      else if (ev.key >= "1" && ev.key <= "8") {
+      else if (ev.key >= "1" && ev.key <= "9") {
         const idx = Number(ev.key) - 1;
         if (MAP_LAYER_KEYS[idx]) {
           this.options.mapLayer = MAP_LAYER_KEYS[idx];
           selLayer.value = MAP_LAYER_KEYS[idx];
+          this.renderAll();
+        }
+      }
+      else if (ev.key === "0") {
+        if (MAP_LAYER_KEYS[9]) {
+          this.options.mapLayer = MAP_LAYER_KEYS[9];
+          selLayer.value = MAP_LAYER_KEYS[9];
           this.renderAll();
         }
       }
@@ -444,6 +452,8 @@ class ViewerApp {
     const trailTxt = frame.trailQ
       ? ` | trail: ${((frame.trailQ[idx] / 65535.0) * (frame.trailScale || 10.0)).toFixed(2)}`
       : "";
+    const virGrid = frame.extGrids ? frame.extGrids["virology.env_virion"] : null;
+    const virTxt = virGrid ? ` | virions: ${virGrid[idx].toFixed(3)}` : "";
 
     let cnt = 0;
     for (let i = 0; i < frame.nAlive; i++) {
@@ -454,7 +464,7 @@ class ViewerApp {
 
     el.textContent =
       `(${hc.x}, ${hc.y}) ${bName}${compTxt}\n` +
-      `food: ${food.toFixed(2)} / ${kEff.toFixed(2)} | agents: ${cnt}/${st.maxDensity[idx]}${trailTxt}\n` +
+      `food: ${food.toFixed(2)} / ${kEff.toFixed(2)} | agents: ${cnt}/${st.maxDensity[idx]}${trailTxt}${virTxt}\n` +
       `T: ${tEff.toFixed(1)}°C (ΔT ${dt >= 0 ? "+" : ""}${dt.toFixed(1)}) | m_r: ${mr.toFixed(2)} | elev: ${st.elevation[idx].toFixed(2)}`;
     el.classList.remove("hidden");
   }
@@ -525,12 +535,16 @@ class ViewerApp {
       <div class="legend-row"><span class="swatch" style="background:#3fb950"></span><span>Пунктирная стрелка — память (mem_x, mem_y)</span></div>
       <div class="legend-row"><span class="swatch" style="background:#ff7b72"></span><span>Сплошная стрелка — ENG-07 best_target</span></div>
       <div class="legend-row"><span class="swatch" style="background:#ffe066"></span><span>Жёлтый ромб / шлейф — остров / траектория</span></div>
+      <div class="section-title" style="margin-top:12px"><span>Расширение virology (GNE1)</span></div>
+      <div class="legend-row"><span class="swatch" style="background:#3fb950"></span><span>Susceptible (S)</span></div>
+      <div class="legend-row"><span class="swatch" style="background:#ff3b5c"></span><span>Active infection (I)</span></div>
+      <div class="legend-row"><span class="swatch" style="background:#d29922"></span><span>Latent infection (L)</span></div>
       <div class="section-title" style="margin-top:12px"><span>Горячие клавиши</span></div>
       <div class="kv-grid">
         <span class="kv-k">Space</span><span class="kv-v">Play / Pause</span>
         <span class="kv-k">← / →</span><span class="kv-v">Шаг ±1 кадр</span>
         <span class="kv-k">[ / ]</span><span class="kv-v">Скорость FPS ±5</span>
-        <span class="kv-k">1 .. 9</span><span class="kv-v">Слои карты</span>
+        <span class="kv-k">1 .. 9, 0</span><span class="kv-v">Слои карты (0 = env_virion)</span>
         <span class="kv-k">V</span><span class="kv-v">Вектор / Сетка</span>
         <span class="kv-k">D</span><span class="kv-v">Переключить Diff (A/B)</span>
         <span class="kv-k">R</span><span class="kv-v">Сбросить зум</span>

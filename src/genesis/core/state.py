@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numba as nb
 import numpy as np
@@ -296,11 +297,15 @@ class FoodLedger:
     tick_harvested: float = 0.0
     tick_cap_clip_loss: float = 0.0
     tick_shock_loss: float = 0.0
+    tick_ext_inflow: float = 0.0
+    tick_ext_outflow: float = 0.0
     # Cumulative totals
     cum_regen: float = 0.0
     cum_harvested: float = 0.0
     cum_cap_clip_loss: float = 0.0
     cum_shock_loss: float = 0.0
+    cum_ext_inflow: float = 0.0
+    cum_ext_outflow: float = 0.0
 
     def record_tick(
         self,
@@ -308,30 +313,61 @@ class FoodLedger:
         harvested: float,
         cap_clip_loss: float,
         shock_loss: float,
+        ext_inflow: float = 0.0,
+        ext_outflow: float = 0.0,
     ) -> None:
         self.tick_regen = float(regen)
         self.tick_harvested = float(harvested)
         self.tick_cap_clip_loss = float(cap_clip_loss)
         self.tick_shock_loss = float(shock_loss)
+        self.tick_ext_inflow = float(ext_inflow)
+        self.tick_ext_outflow = float(ext_outflow)
         self.cum_regen += self.tick_regen
         self.cum_harvested += self.tick_harvested
         self.cum_cap_clip_loss += self.tick_cap_clip_loss
         self.cum_shock_loss += self.tick_shock_loss
+        self.cum_ext_inflow += self.tick_ext_inflow
+        self.cum_ext_outflow += self.tick_ext_outflow
 
-    def to_array(self) -> np.ndarray:
-        return np.array(
-            [
-                self.tick_regen,
-                self.tick_harvested,
-                self.tick_cap_clip_loss,
-                self.tick_shock_loss,
-                self.cum_regen,
-                self.cum_harvested,
-                self.cum_cap_clip_loss,
-                self.cum_shock_loss,
-            ],
-            dtype=np.float64,
-        )
+    def to_array(self, *, include_ext: bool = False) -> np.ndarray:
+        vals = [
+            self.tick_regen,
+            self.tick_harvested,
+            self.tick_cap_clip_loss,
+            self.tick_shock_loss,
+            self.cum_regen,
+            self.cum_harvested,
+            self.cum_cap_clip_loss,
+            self.cum_shock_loss,
+        ]
+        if include_ext:
+            vals.extend(
+                [
+                    self.tick_ext_inflow,
+                    self.tick_ext_outflow,
+                    self.cum_ext_inflow,
+                    self.cum_ext_outflow,
+                ]
+            )
+        return np.array(vals, dtype=np.float64)
+
+    def to_dict(self, *, include_ext: bool = False) -> dict[str, float]:
+        d = {
+            "tick_regen": float(self.tick_regen),
+            "tick_harvested": float(self.tick_harvested),
+            "tick_cap_clip_loss": float(self.tick_cap_clip_loss),
+            "tick_shock_loss": float(self.tick_shock_loss),
+            "cum_regen": float(self.cum_regen),
+            "cum_harvested": float(self.cum_harvested),
+            "cum_cap_clip_loss": float(self.cum_cap_clip_loss),
+            "cum_shock_loss": float(self.cum_shock_loss),
+        }
+        if include_ext:
+            d["tick_ext_inflow"] = float(self.tick_ext_inflow)
+            d["tick_ext_outflow"] = float(self.tick_ext_outflow)
+            d["cum_ext_inflow"] = float(self.cum_ext_inflow)
+            d["cum_ext_outflow"] = float(self.cum_ext_outflow)
+        return d
 
 
 @dataclass
@@ -345,6 +381,7 @@ class EnergyLedger:
     tick_repro_overhead: float = 0.0
     tick_share_loss: float = 0.0
     tick_death_loss: float = 0.0
+    tick_ext_energy_drain: float = 0.0
     # Cumulative totals
     cum_harvested_energy: float = 0.0
     cum_assimilation_loss: float = 0.0
@@ -354,6 +391,7 @@ class EnergyLedger:
     cum_repro_overhead: float = 0.0
     cum_share_loss: float = 0.0
     cum_death_loss: float = 0.0
+    cum_ext_energy_drain: float = 0.0
 
     def record_tick(
         self,
@@ -365,6 +403,7 @@ class EnergyLedger:
         repro_overhead: float,
         death_loss: float,
         share_loss: float = 0.0,
+        ext_energy_drain: float = 0.0,
     ) -> None:
         self.tick_harvested_energy = float(harvested_energy)
         self.tick_assimilation_loss = float(assimilation_loss)
@@ -374,6 +413,7 @@ class EnergyLedger:
         self.tick_repro_overhead = float(repro_overhead)
         self.tick_share_loss = float(share_loss)
         self.tick_death_loss = float(death_loss)
+        self.tick_ext_energy_drain = float(ext_energy_drain)
         self.cum_harvested_energy += self.tick_harvested_energy
         self.cum_assimilation_loss += self.tick_assimilation_loss
         self.cum_external_inflow += self.tick_external_inflow
@@ -382,29 +422,54 @@ class EnergyLedger:
         self.cum_repro_overhead += self.tick_repro_overhead
         self.cum_share_loss += self.tick_share_loss
         self.cum_death_loss += self.tick_death_loss
+        self.cum_ext_energy_drain += self.tick_ext_energy_drain
 
-    def to_array(self) -> np.ndarray:
-        return np.array(
-            [
-                self.tick_harvested_energy,
-                self.tick_assimilation_loss,
-                self.tick_external_inflow,
-                self.tick_metabolism_burn,
-                self.tick_move_burn,
-                self.tick_repro_overhead,
-                self.tick_share_loss,
-                self.tick_death_loss,
-                self.cum_harvested_energy,
-                self.cum_assimilation_loss,
-                self.cum_external_inflow,
-                self.cum_metabolism_burn,
-                self.cum_move_burn,
-                self.cum_repro_overhead,
-                self.cum_share_loss,
-                self.cum_death_loss,
-            ],
-            dtype=np.float64,
-        )
+    def to_array(self, *, include_ext: bool = False) -> np.ndarray:
+        vals = [
+            self.tick_harvested_energy,
+            self.tick_assimilation_loss,
+            self.tick_external_inflow,
+            self.tick_metabolism_burn,
+            self.tick_move_burn,
+            self.tick_repro_overhead,
+            self.tick_share_loss,
+            self.tick_death_loss,
+            self.cum_harvested_energy,
+            self.cum_assimilation_loss,
+            self.cum_external_inflow,
+            self.cum_metabolism_burn,
+            self.cum_move_burn,
+            self.cum_repro_overhead,
+            self.cum_share_loss,
+            self.cum_death_loss,
+        ]
+        if include_ext:
+            vals.extend([self.tick_ext_energy_drain, self.cum_ext_energy_drain])
+        return np.array(vals, dtype=np.float64)
+
+    def to_dict(self, *, include_ext: bool = False) -> dict[str, float]:
+        d = {
+            "tick_harvested_energy": float(self.tick_harvested_energy),
+            "tick_assimilation_loss": float(self.tick_assimilation_loss),
+            "tick_external_inflow": float(self.tick_external_inflow),
+            "tick_metabolism_burn": float(self.tick_metabolism_burn),
+            "tick_move_burn": float(self.tick_move_burn),
+            "tick_repro_overhead": float(self.tick_repro_overhead),
+            "tick_share_loss": float(self.tick_share_loss),
+            "tick_death_loss": float(self.tick_death_loss),
+            "cum_harvested_energy": float(self.cum_harvested_energy),
+            "cum_assimilation_loss": float(self.cum_assimilation_loss),
+            "cum_external_inflow": float(self.cum_external_inflow),
+            "cum_metabolism_burn": float(self.cum_metabolism_burn),
+            "cum_move_burn": float(self.cum_move_burn),
+            "cum_repro_overhead": float(self.cum_repro_overhead),
+            "cum_share_loss": float(self.cum_share_loss),
+            "cum_death_loss": float(self.cum_death_loss),
+        }
+        if include_ext:
+            d["tick_ext_energy_drain"] = float(self.tick_ext_energy_drain)
+            d["cum_ext_energy_drain"] = float(self.cum_ext_energy_drain)
+        return d
 
 
 @dataclass
@@ -415,6 +480,8 @@ class TickStats:
     deaths_starvation: int = 0
     deaths_age: int = 0
     deaths_load: int = 0
+    deaths_ext: int = 0
+    ext_energy_drain: float = 0.0
     act_forage: int = 0
     act_move: int = 0
     act_reproduce: int = 0
@@ -442,6 +509,8 @@ class TickStats:
     # Optional single-pass gene summary populated in @njit (P1a)
     mean_genes: tuple[float, ...] | None = None
     std_genes: tuple[float, ...] | None = None
+    # ADR-0003 extension scalar metrics (`ext_{name}_{col}`)
+    ext_metrics: dict[str, float | int] = field(default_factory=dict)
 
 
 @dataclass
@@ -532,6 +601,9 @@ class WorldState:
     # Sync guard to detect external manual state mutations in unit tests
     _bookkeeping_n_alive: int = -1
     _bookkeeping_next_agent_id: int = -1
+    # ADR-0003 pluggable extension states (empty dict when no extensions are active)
+    extensions: dict[str, Any] = field(default_factory=dict)
+    _ext_runtime: Any = None
 
     @property
     def cap(self) -> int:
@@ -575,7 +647,7 @@ def rebuild_bookkeeping(state: WorldState) -> None:
     state._bookkeeping_next_agent_id = state.next_agent_id
 
 
-def grow_pool_if_needed(state: WorldState) -> bool:
+def grow_pool_if_needed(state: WorldState, *, ext_runtime: Any = None) -> bool:
     """Expand SoA pool capacity by 2x (up to max_pool_capacity) when pool_auto_grow is enabled.
 
     Returns True if pool was grown. Preserves min-heap invariant of `free_slots`.
@@ -646,6 +718,15 @@ def grow_pool_if_needed(state: WorldState) -> bool:
     new_free[state.n_free : state.n_free + n_added] = np.arange(old_cap, new_cap, dtype=np.int32)
     state.free_slots = new_free
     state.n_free += n_added
+
+    # ADR-0003: synchronously resize extension buffers and agent arrays
+    rt = ext_runtime if ext_runtime is not None else state._ext_runtime
+    if rt is not None:
+        rt.on_pool_grow(state, old_cap, new_cap)
+    elif state.extensions:
+        for ext_state in state.extensions.values():
+            ext_state.grow_agent_arrays(old_cap, new_cap)
+
     return True
 
 
@@ -931,6 +1012,10 @@ def create_initial_state(config: SimConfig) -> WorldState:
         repro_overhead=0.0,
         death_loss=0.0,
     )
+    if config.has_active_extensions():
+        from genesis.extensions.registry import initialize_extensions_for_new_state
+
+        initialize_extensions_for_new_state(state)
     return state
 
 
@@ -1008,15 +1093,55 @@ def compute_state_hash(state: WorldState) -> str:
         # Pool & lineage bookkeeping
         state.free_slots[: state.n_free],
         state.lineage_counts,
-        # PRNG & ledgers
+        # PRNG & ledgers (include_ext=False preserves exact v0.2 byte stream when no extensions active)
         state.rng_states,
-        state.food_ledger.to_array(),
-        state.energy_ledger.to_array(),
+        state.food_ledger.to_array(include_ext=False),
+        state.energy_ledger.to_array(include_ext=False),
     ):
         h.update(_canonical_bytes(arr))
 
     for ev_id in sorted(state.applied_one_shot_events):
         h.update(ev_id.encode("utf-8"))
         h.update(b"\x00")
+
+    # ADR-0003 §3.6: deterministic canonical extension block appended strictly when extensions are active
+    if state.extensions:
+        h.update(b"EXT\x00")
+        ext_ledger_arr = np.array(
+            [
+                state.food_ledger.tick_ext_inflow,
+                state.food_ledger.tick_ext_outflow,
+                state.food_ledger.cum_ext_inflow,
+                state.food_ledger.cum_ext_outflow,
+                state.energy_ledger.tick_ext_energy_drain,
+                state.energy_ledger.cum_ext_energy_drain,
+            ],
+            dtype=np.float64,
+        )
+        h.update(_canonical_bytes(ext_ledger_arr))
+        for name in sorted(state.extensions.keys()):
+            ext_state = state.extensions[name]
+            h.update(name.encode("utf-8"))
+            h.update(b"\x00")
+            h.update(_canonical_bytes(np.array([int(ext_state.ext_id)], dtype=np.uint64)))
+            h.update(str(ext_state.state_schema_version).encode("utf-8"))
+            h.update(b"\x00")
+            for k in sorted(ext_state.arrays.keys()):
+                arr = ext_state.arrays[k]
+                h.update(k.encode("utf-8"))
+                h.update(b"\x00")
+                h.update(arr.dtype.str.encode("utf-8"))
+                h.update(b"\x00")
+                h.update(repr(arr.shape).encode("utf-8"))
+                h.update(b"\x00")
+                h.update(_canonical_bytes(arr))
+            meta_bytes = json.dumps(
+                ext_state.meta,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+            h.update(meta_bytes)
+            h.update(b"\x00")
 
     return h.hexdigest()

@@ -25,6 +25,7 @@ from genesis.core.decision_log import (
 from genesis.core.engine import step
 from genesis.core.state import WorldState, build_kernel_params, create_initial_state
 from genesis.events import EventEngine
+from genesis.experiments.stats import compare_active_extensions
 from genesis.replay import ReplayRecorder
 from genesis.settings import load_lab_settings
 from genesis.storage import (
@@ -197,6 +198,10 @@ def execute_single_run(
     if parent_snapshot_prefix is not None:
         state = load_snapshot(parent_snapshot_prefix)
         state.config = copy.deepcopy(config)
+        if state.extensions or config.has_active_extensions():
+            from genesis.extensions.registry import reconcile_extensions
+
+            reconcile_extensions(state)
         parent_snap_id = str(parent_snapshot_prefix)
         meta_path = Path(f"{parent_snapshot_prefix}.json")
         if meta_path.is_file():
@@ -260,12 +265,15 @@ def execute_single_run(
         if stats.n_alive == 0 and extinction_tick is None:
             extinction_tick = stats.tick
 
+    ext_cols: tuple[str, ...] = ()
+    if state._ext_runtime is not None and state._ext_runtime.active:
+        ext_cols = ("deaths_ext", "ext_energy_drain") + state._ext_runtime.metric_column_names()
     written_metrics = write_table_artifacts(
         rows=rows,
         out_dir=out,
         stem="metrics",
         fmt=output_format,
-        fieldnames=METRICS_COLUMNS,
+        fieldnames=METRICS_COLUMNS + ext_cols,
     )
     chronicle.save_jsonl(out / "chronicle.jsonl")
 
@@ -297,3 +305,19 @@ def execute_single_run(
     }
     save_json(manifest, out / "manifest.json")
     return state, rows, manifest
+
+
+def verify_paired_manifests_extensions(
+    manifest_a: dict[str, Any],
+    manifest_b: dict[str, Any],
+    *,
+    check_config_hash: bool = True,
+    raise_on_mismatch: bool = True,
+) -> dict[str, Any]:
+    """Check ADR-0003 `active_extensions` compatibility between paired A/B manifests."""
+    return compare_active_extensions(
+        manifest_a,
+        manifest_b,
+        check_config_hash=check_config_hash,
+        raise_on_mismatch=raise_on_mismatch,
+    )
