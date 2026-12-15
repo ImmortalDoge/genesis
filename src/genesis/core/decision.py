@@ -417,6 +417,8 @@ def evaluate_agent_decision_v2(
     nb_cost: np.ndarray,
     feasible_dirs: np.ndarray,
     tied_dirs: np.ndarray,
+    ext_harvest_mult: float = 1.0,
+    ext_move_cost_mult: float = 1.0,
 ) -> tuple[int, int, float, float, float, float, float, int, bool, float, float, int, int, int, float, int, int]:
     """Compute Utility AI v2.0 decision (5 actions: FORAGE, MOVE, REPRODUCE, SHARE, REST).
 
@@ -444,7 +446,11 @@ def evaluate_agent_decision_v2(
     if e_room < 0.0:
         e_room = 0.0
     move_base = move_base_from_gene(g_m, p.move_base_max, p.move_base_span)
+    if ext_move_cost_mult != 1.0:
+        move_base *= ext_move_cost_mult
     h_rate = harvest_rate_from_gene(g_m, p.harvest_max, p.harvest_span) * harvest_mult_from_age(age, p)
+    if ext_harvest_mult != 1.0:
+        h_rate *= ext_harvest_mult
 
     is_elder_comp = p.aging_three_phase and p.aging_compensator and age >= p.post_repro_age_eff
     eff_lambda_mem = 0.5 * p.lambda_mem if is_elder_comp else p.lambda_mem
@@ -985,6 +991,11 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
         local_cell_head[cidx] = np.int32(si)
     local_ibd_nodes = np.empty_like(state.ibd_nodes)
     local_ibd_phi = np.empty_like(state.ibd_phi)
+    ext_h_mult = 1.0
+    ext_m_mult = 1.0
+    if state._ext_runtime is not None and state._ext_runtime.active:
+        ext_h_mult = float(state._ext_runtime.ports.ext_harvest_mult[slot])
+        ext_m_mult = float(state._ext_runtime.ports.ext_move_cost_mult[slot])
     (
         action,
         move_dir,
@@ -1044,6 +1055,8 @@ def explain_agent_decision(state: WorldState, slot: int) -> dict[str, float | in
         nb_cost,
         feasible_dirs,
         tied_dirs,
+        ext_h_mult,
+        ext_m_mult,
     )
     names = {
         ACTION_FORAGE: "FORAGE",

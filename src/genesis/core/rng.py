@@ -18,6 +18,7 @@ NUM_RNG_STREAMS = 5
 # Disjoint purpose codes for stateless counter-based SplitMix64(sim_seed, tick, agent_id, purpose)
 PURPOSE_GOMPERTZ = np.uint64(1)
 PURPOSE_LOAD_MORT = np.uint64(2)
+PURPOSE_EXT_MORT = np.uint64(3)  # ADR-0003 §3.5: extension mortality hazard in Phase 3
 PURPOSE_FIRST_STEP_TIE = np.uint64(10)
 PURPOSE_EXPLORE_HEADING = np.uint64(20)
 PURPOSE_EXPLORE_FALLBACK = np.uint64(21)
@@ -38,6 +39,11 @@ PURPOSE_POISSON_B_BASE = np.uint64(250_000)
 PURPOSE_MUTBIT_A_BASE = np.uint64(300_000)
 PURPOSE_MUTBIT_B_BASE = np.uint64(350_000)
 PURPOSE_INIT_LOAD_BASE = np.uint64(400_000)
+
+# ADR-0003 §3.5: disjoint purpose partitioning [0..999_999] core, [ext_id * 1_000_000 ..) extensions
+PURPOSE_CORE_MAX = np.uint64(999_999)
+PURPOSE_EXT_STRIDE = np.uint64(1_000_000)
+_EXT_GLOBAL_DOMAIN = np.uint64(0xE7E05A17B3C9412D)
 
 _TWO_TO_NEG53 = 1.0 / 9007199254740992.0  # 2^-53
 _TWO_PI = 2.0 * math.pi
@@ -123,6 +129,37 @@ def agent_normal(
         u1 = 1e-300
     u2 = agent_uniform(sim_seed, tick, agent_id, purpose_b)
     return math.sqrt(-2.0 * math.log(u1)) * math.cos(_TWO_PI * u2)
+
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
+def ext_purpose_base(ext_id: np.uint64) -> np.uint64:
+    """Return disjoint SplitMix64 purpose base `ext_id * 1_000_000` for extension `ext_id >= 1`."""
+    return ext_id * PURPOSE_EXT_STRIDE
+
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
+def ext_global_u64(
+    sim_seed: np.uint64,
+    tick: np.uint64,
+    ext_id: np.uint64,
+    draw_index: np.uint64,
+) -> np.uint64:
+    """Stateless global uint64 PRNG for extensions with explicit domain separation (ADR-0003 §3.5)."""
+    h = splitmix64(sim_seed ^ _EXT_GLOBAL_DOMAIN ^ (tick * np.uint64(0xD1B54A32D192ED03)))
+    h = splitmix64(h ^ (ext_id * np.uint64(0x94D049BB133111EB)))
+    return splitmix64(h ^ (draw_index * np.uint64(0xBF58476D1CE4E5B9)))
+
+
+@nb.njit(fastmath=False, parallel=False, cache=True)
+def ext_global_uniform(
+    sim_seed: np.uint64,
+    tick: np.uint64,
+    ext_id: np.uint64,
+    draw_index: np.uint64,
+) -> float:
+    """Stateless global uniform float64 in [0.0, 1.0) with 53-bit precision for extensions."""
+    u = ext_global_u64(sim_seed, tick, ext_id, draw_index)
+    return np.float64(u >> np.uint64(11)) * _TWO_TO_NEG53
 
 
 @nb.njit(fastmath=False, parallel=False, cache=True)

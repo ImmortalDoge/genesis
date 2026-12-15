@@ -27,6 +27,17 @@ export const ACTION_COLORS = {
   255: "#f0f6fc", // NONE
 };
 
+export const INF_STATE_COLORS = {
+  0: "#3fb950",   // SUSCEPTIBLE
+  1: "#ff3b5c",   // ACTIVE
+  2: "#d29922",   // LATENT
+};
+
+export const MHC_HET_COLORS = {
+  0: "#58a6ff",   // Homozygous MHC
+  1: "#f0883e",   // Heterozygous MHC
+};
+
 export const CHRONICLE_COLORS = {
   event_start: "#f0883e",
   event_end: "#58a6ff",
@@ -120,8 +131,17 @@ const STOPS_TRAIL = [
   [255, 232, 128],
 ];
 
+const STOPS_VIRION = [
+  [18, 22, 30],
+  [72, 20, 88],
+  [164, 34, 126],
+  [238, 66, 102],
+  [255, 210, 120],
+];
+
 export function rampFood(t) { return interpStops(STOPS_FOOD, t); }
 export function rampTrail(t) { return interpStops(STOPS_TRAIL, t); }
+export function rampVirion(t) { return interpStops(STOPS_VIRION, t); }
 export function rampTerrain(t) { return interpStops(STOPS_TERRAIN, t); }
 export function rampCoolwarm(t) { return interpStops(STOPS_COOLWARM, t); }
 export function rampMoisture(t) { return interpStops(STOPS_MOISTURE, t); }

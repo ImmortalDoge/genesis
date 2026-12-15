@@ -37,6 +37,7 @@ OUTCOME_REPRO_FALLBACK_REST = 6
 OUTCOME_DIED_LOAD = 7
 OUTCOME_REPRODUCE_PARTNER = 8
 OUTCOME_SHARE = 9
+OUTCOME_DIED_EXT = 10
 
 MOVE_REASON_NONE = 0
 MOVE_REASON_VISIBLE_TARGET = 1
@@ -74,6 +75,7 @@ OUTCOME_NAMES: tuple[str, ...] = (
     "DIED_LOAD",
     "REPRODUCE_PARTNER",
     "SHARE",
+    "DIED_EXT",
 )
 OUTCOME_NAME_TO_CODE: dict[str, int] = {name: i for i, name in enumerate(OUTCOME_NAMES)}
 
@@ -641,7 +643,12 @@ class DecisionTracker:
             aids = self._tick_bufs.agent_id[:n_logged]
             for i in range(n_logged):
                 oc = int(outcomes[i])
-                if oc == OUTCOME_DIED_STARVATION or oc == OUTCOME_DIED_AGE or oc == OUTCOME_DIED_LOAD:
+                if (
+                    oc == OUTCOME_DIED_STARVATION
+                    or oc == OUTCOME_DIED_AGE
+                    or oc == OUTCOME_DIED_LOAD
+                    or oc == OUTCOME_DIED_EXT
+                ):
                     dead_id = int(aids[i])
                     if dead_id in self._active_set:
                         self._active_set.discard(dead_id)

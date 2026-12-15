@@ -21,6 +21,7 @@ from genesis.core.decision_log import (
     MOVE_REASON_NONE,
     MOVE_REASON_VISIBLE_TARGET,
     OUTCOME_DIED_AGE,
+    OUTCOME_DIED_EXT,
     OUTCOME_DIED_LOAD,
     OUTCOME_DIED_STARVATION,
     OUTCOME_FORAGE,
@@ -37,7 +38,11 @@ from genesis.core.decision_log import (
     record_agent_decision,
     record_terminal_death,
 )
-from genesis.core.environment import step_environment_kernel, step_trail_kernel
+from genesis.core.environment import (
+    step_environment_kernel,
+    step_environment_kernel_ext,
+    step_trail_kernel,
+)
 from genesis.core.genetics import (
     GENE_MOBILITY,
     GENE_REPRO_STRATEGY,
@@ -65,6 +70,7 @@ from genesis.core.recessive_load import (
 )
 from genesis.core.rng import (
     PURPOSE_BIRTH_CELL,
+    PURPOSE_EXT_MORT,
     PURPOSE_GOMPERTZ,
     PURPOSE_HEADING,
     PURPOSE_LOAD_MORT,
@@ -73,6 +79,20 @@ from genesis.core.rng import (
     agent_u64,
     agent_uniform,
     rng_shuffle_int32,
+)
+from genesis.extensions.base import (
+    CAUSE_AGE,
+    CAUSE_EXT,
+    CAUSE_LOAD,
+    CAUSE_STARV,
+    EMPTY_ACTION_PORTS,
+    EMPTY_LIFECYCLE_BUFS,
+    EMPTY_MATE_ELIGIBLE,
+    EMPTY_MET_PORTS,
+    ActionPorts,
+    ExtensionRuntime,
+    MetabolismPorts,
+    TickLifecycleBuffers,
 )
 from genesis.core.state import (
     ACTION_FORAGE,
@@ -128,21 +148,27 @@ def _step_aging_and_metabolism_kernel(
     min_tid: int,
     max_tid: int,
     dec_bufs: TickDecisionBuffers,
-) -> tuple[int, int, int, int, int, int, int, float, float, int]:
-    """Increment age, burn metabolism (with load/IBD penalty), apply starvation, juvenile load, and Gompertz mortality.
+    ports_active: bool,
+    met_ports: MetabolismPorts,
+    lc_bufs: TickLifecycleBuffers,
+) -> tuple[int, int, int, int, int, int, int, int, float, float, float, int, int]:
+    """Increment age, burn metabolism (with load/IBD/ext penalty), apply starvation, ext, juvenile load, and Gompertz mortality.
 
-    Returns (n_free, n_alive, active_lineages, deaths_starv, deaths_age, deaths_load, death_age_sum,
-             metabolism_burn, death_loss, n_logged).
+    Returns (n_free, n_alive, active_lineages, deaths_starv, deaths_age, deaths_load, deaths_ext, death_age_sum,
+             metabolism_burn, ext_energy_drain_total, death_loss, n_logged, died_count).
     """
     deaths_starv = 0
     deaths_age = 0
     deaths_load = 0
+    deaths_ext = 0
     death_age_sum = 0
     metabolism_burn = 0.0
+    ext_energy_drain_total = 0.0
     death_loss = 0.0
     lin_cap = lineage_counts.shape[0]
     write_idx = 0
     n_logged = 0
+    died_count = 0
     u_tick = np.uint64(tick)
 
     for idx in range(n_alive):
@@ -183,6 +209,9 @@ def _step_aging_and_metabolism_kernel(
             if last_action[slot] == ACTION_REST:
                 cost *= p.rest_discount
 
+            if ports_active:
+                cost *= met_ports.ext_met_mult[slot]
+
             if e <= cost:
                 if track_mode != 0:
                     aid = int(agent_id[slot])
@@ -215,12 +244,119 @@ def _step_aging_and_metabolism_kernel(
                     lineage_counts[lid] -= 1
                     if lineage_counts[lid] == 0:
                         active_lineages -= 1
+                if ports_active:
+                    lc_bufs.died_slot[died_count] = np.int32(slot)
+                    lc_bufs.died_agent_id[died_count] = agent_id[slot]
+                    lc_bufs.died_cause[died_count] = CAUSE_STARV
+                    lc_bufs.died_x[died_count] = x[slot]
+                    lc_bufs.died_y[died_count] = y[slot]
+                    died_count += 1
                 deaths_starv += 1
                 death_age_sum += a
                 continue
             else:
-                energy[slot] = e - cost
+                e_rem = e - cost
                 metabolism_burn += cost
+                if ports_active:
+                    drain = met_ports.ext_energy_drain[slot]
+                    if drain > 0.0:
+                        if e_rem <= drain:
+                            if track_mode != 0:
+                                aid = int(agent_id[slot])
+                                if track_mode == 2 or is_id_tracked(aid, tracked_ids, min_tid, max_tid):
+                                    ax_d = int(x[slot])
+                                    ay_d = int(y[slot])
+                                    n_logged = record_terminal_death(
+                                        dec_bufs,
+                                        n_logged,
+                                        tick,
+                                        aid,
+                                        ax_d,
+                                        ay_d,
+                                        e_rem,
+                                        food[ay_d, ax_d],
+                                        a,
+                                        int(agent_count[ay_d, ax_d]) - 1,
+                                        int(heading[slot]),
+                                        int(mem_x[slot]),
+                                        int(mem_y[slot]),
+                                        OUTCOME_DIED_EXT,
+                                    )
+                            ext_energy_drain_total += e_rem
+                            energy[slot] = 0.0
+                            alive[slot] = False
+                            agent_count[y[slot], x[slot]] -= 1
+                            n_free = heap_push(free_slots, n_free, slot)
+                            lid = int(lineage_id[slot])
+                            if 0 <= lid < lin_cap:
+                                lineage_counts[lid] -= 1
+                                if lineage_counts[lid] == 0:
+                                    active_lineages -= 1
+                            lc_bufs.died_slot[died_count] = np.int32(slot)
+                            lc_bufs.died_agent_id[died_count] = agent_id[slot]
+                            lc_bufs.died_cause[died_count] = CAUSE_EXT
+                            lc_bufs.died_x[died_count] = x[slot]
+                            lc_bufs.died_y[died_count] = y[slot]
+                            died_count += 1
+                            deaths_ext += 1
+                            death_age_sum += a
+                            continue
+                        else:
+                            e_rem = e_rem - drain
+                            ext_energy_drain_total += drain
+                energy[slot] = e_rem
+
+            # Step 3 (ADR-0003 §3.4): Extension direct mortality hazard (priority before LOAD & GOMPERTZ)
+            if ports_active:
+                h_ext = met_ports.ext_mort_hazard[slot]
+                if h_ext > 0.0:
+                    if (
+                        h_ext >= 1.0
+                        or agent_uniform(
+                            p.sim_seed_u64, u_tick, np.uint64(agent_id[slot]), PURPOSE_EXT_MORT
+                        )
+                        < h_ext
+                    ):
+                        if track_mode != 0:
+                            aid = int(agent_id[slot])
+                            if track_mode == 2 or is_id_tracked(aid, tracked_ids, min_tid, max_tid):
+                                ax_d = int(x[slot])
+                                ay_d = int(y[slot])
+                                n_logged = record_terminal_death(
+                                    dec_bufs,
+                                    n_logged,
+                                    tick,
+                                    aid,
+                                    ax_d,
+                                    ay_d,
+                                    energy[slot],
+                                    food[ay_d, ax_d],
+                                    a,
+                                    int(agent_count[ay_d, ax_d]) - 1,
+                                    int(heading[slot]),
+                                    int(mem_x[slot]),
+                                    int(mem_y[slot]),
+                                    OUTCOME_DIED_EXT,
+                                )
+                        death_loss += energy[slot]
+                        energy[slot] = 0.0
+                        alive[slot] = False
+                        agent_count[y[slot], x[slot]] -= 1
+                        n_free = heap_push(free_slots, n_free, slot)
+                        lid = int(lineage_id[slot])
+                        if 0 <= lid < lin_cap:
+                            lineage_counts[lid] -= 1
+                            if lineage_counts[lid] == 0:
+                                active_lineages -= 1
+                        lc_bufs.died_slot[died_count] = np.int32(slot)
+                        lc_bufs.died_agent_id[died_count] = agent_id[slot]
+                        lc_bufs.died_cause[died_count] = CAUSE_EXT
+                        lc_bufs.died_x[died_count] = x[slot]
+                        lc_bufs.died_y[died_count] = y[slot]
+                        died_count += 1
+                        deaths_ext += 1
+                        death_age_sum += a
+                        continue
 
             # Juvenile recessive-load / IBD mortality (§3.3)
             if p.inbreeding_mode != 0 and a < p.maturity_age:
@@ -269,6 +405,13 @@ def _step_aging_and_metabolism_kernel(
                         lineage_counts[lid] -= 1
                         if lineage_counts[lid] == 0:
                             active_lineages -= 1
+                    if ports_active:
+                        lc_bufs.died_slot[died_count] = np.int32(slot)
+                        lc_bufs.died_agent_id[died_count] = agent_id[slot]
+                        lc_bufs.died_cause[died_count] = CAUSE_LOAD
+                        lc_bufs.died_x[died_count] = x[slot]
+                        lc_bufs.died_y[died_count] = y[slot]
+                        died_count += 1
                     deaths_load += 1
                     death_age_sum += a
                     continue
@@ -317,6 +460,13 @@ def _step_aging_and_metabolism_kernel(
                     lineage_counts[lid] -= 1
                     if lineage_counts[lid] == 0:
                         active_lineages -= 1
+                if ports_active:
+                    lc_bufs.died_slot[died_count] = np.int32(slot)
+                    lc_bufs.died_agent_id[died_count] = agent_id[slot]
+                    lc_bufs.died_cause[died_count] = CAUSE_AGE
+                    lc_bufs.died_x[died_count] = x[slot]
+                    lc_bufs.died_y[died_count] = y[slot]
+                    died_count += 1
                 deaths_age += 1
                 death_age_sum += a
                 continue
@@ -331,10 +481,13 @@ def _step_aging_and_metabolism_kernel(
         deaths_starv,
         deaths_age,
         deaths_load,
+        deaths_ext,
         death_age_sum,
         metabolism_burn,
+        ext_energy_drain_total,
         death_loss,
         n_logged,
+        died_count,
     )
 
 
@@ -403,11 +556,15 @@ def _step_agents_kernel(
     max_tid: int,
     dec_bufs: TickDecisionBuffers,
     n_logged: int,
-) -> tuple[int, int, int, int, int, int, int, int, int, int, int, float, float, float, float, float, float, float, bool, int]:
+    ports_active: bool,
+    act_ports: ActionPorts,
+    lc_bufs: TickLifecycleBuffers,
+) -> tuple[int, int, int, int, int, int, int, int, int, int, int, float, float, float, float, float, float, float, bool, int, int]:
     """Execute Utility AI v2.0 decisions sequentially in `order` inside @njit (5 actions, G1, P1b, IBD, Trail, Share)."""
     cap = alive.shape[0]
     lin_cap = lineage_counts.shape[0]
     births = 0
+    born_count = 0
     act_forage = 0
     act_move = 0
     act_reproduce = 0
@@ -480,6 +637,8 @@ def _step_agents_kernel(
                     )
             continue
 
+        ext_h_mult = act_ports.ext_harvest_mult[slot] if ports_active else 1.0
+        ext_m_mult = act_ports.ext_move_cost_mult[slot] if ports_active else 1.0
         (
             raw_action,
             move_dir,
@@ -539,6 +698,8 @@ def _step_agents_kernel(
             nb_cost,
             feasible_dirs,
             tied_dirs,
+            ext_h_mult,
+            ext_m_mult,
         )
         if pool_blocked:
             pool_full_hit = True
@@ -582,6 +743,8 @@ def _step_agents_kernel(
         if action == ACTION_FORAGE:
             e_max = energy_max_from_gene(genome[slot, GENE_STORAGE], p.e_max_min, p.e_max_span)
             h_rate = harvest_rate_from_gene(genome[slot, GENE_MOBILITY], p.harvest_max, p.harvest_span) * harvest_mult_from_age(int(age[slot]), p)
+            if ext_h_mult != 1.0:
+                h_rate *= ext_h_mult
             room_food = (e_max - energy[slot]) / p.conv_eff
             if room_food < 0.0:
                 room_food = 0.0
@@ -816,6 +979,8 @@ def _step_agents_kernel(
                     lid = int(lineage_id[m_slot])
                     pa_val = agent_id[m_slot]
                     pb_val = agent_id[f_slot]
+                    pa_slot = m_slot
+                    pb_slot = f_slot
                     gen_a = int(generation[slot])
                     gen_b = int(generation[b_slot])
                     c_gen = (gen_a if gen_a >= gen_b else gen_b) + 1
@@ -860,6 +1025,8 @@ def _step_agents_kernel(
                     lid = int(lineage_id[slot])
                     pa_val = agent_id[slot]
                     pb_val = np.int64(-1)
+                    pa_slot = slot
+                    pb_slot = -1
                     c_gen = int(generation[slot]) + 1
 
                 agent_id[c_slot] = np.int64(cid)
@@ -916,6 +1083,12 @@ def _step_agents_kernel(
                 bcidx = by * width + bx
                 agent_next[c_slot] = cell_head[bcidx]
                 cell_head[bcidx] = np.int32(c_slot)
+                if ports_active:
+                    lc_bufs.born_slot[born_count] = np.int32(c_slot)
+                    lc_bufs.born_agent_id[born_count] = np.int64(cid)
+                    lc_bufs.born_parent_a_slot[born_count] = np.int32(pa_slot)
+                    lc_bufs.born_parent_b_slot[born_count] = np.int32(pb_slot)
+                    born_count += 1
                 n_alive += 1
                 births += 1
                 last_action[slot] = ACTION_REPRODUCE
@@ -999,6 +1172,7 @@ def _step_agents_kernel(
         share_loss_total,
         pool_full_hit,
         n_logged,
+        born_count,
     )
 
 
@@ -1138,8 +1312,9 @@ def step(
     collect_gene_stats: bool = False,
     params: KernelParams | None = None,
     decision_tracker: DecisionTracker | None = None,
+    ext_runtime: ExtensionRuntime | None = None,
 ) -> TickStats:
-    """Advance WorldState by exactly 1 deterministic tick (P1a + P1a+ + optional ENG-07)."""
+    """Advance WorldState by exactly 1 deterministic tick (P1a + P1a+ + ENG-07 + ADR-0003 Phase Extensions)."""
     cfg = state.config
     state.tick += 1
 
@@ -1150,32 +1325,74 @@ def step(
     ):
         rebuild_bookkeeping(state)
 
+    # Resolve ExtensionRuntime (zero-cost None fast-path when no extensions are active)
+    rt: ExtensionRuntime | None = ext_runtime if ext_runtime is not None else state._ext_runtime
+    if ext_runtime is None:
+        if rt is not None and rt._bound_config is not None and rt._bound_config is not cfg:
+            from genesis.extensions.registry import reconcile_extensions
+
+            rt = reconcile_extensions(state, debug_validate=rt.debug_validate)
+        elif rt is None and (cfg.has_active_extensions() or state.extensions):
+            from genesis.extensions.registry import reconcile_extensions
+
+            rt = reconcile_extensions(state)
+    ports_active = rt is not None and rt.active
+
     # Optional dynamic pool expansion & PedigreeTable capacity check before tick actions
     if cfg.population.pool_auto_grow:
-        grow_pool_if_needed(state)
+        grow_pool_if_needed(state, ext_runtime=rt)
     grow_pedigree_if_needed(state)
+    if ports_active:
+        assert rt is not None
+        if rt.ports.cap != state.cap:
+            rt.on_pool_grow(state, rt.ports.cap, state.cap)
 
-    # 1. Events (with cached m_ones fast path + climate_shift)
+    # 1. Events (with cached m_ones fast path + climate_shift + migration + ext:* routing)
     if event_engine is None:
         event_engine = EventEngine(cfg.events, state.width, state.height)
     m_r_map, m_k_map, shock_loss, mean_delta_t, started_ev, ended_ev = event_engine.apply_for_tick(state)
 
+    # HOOK 1: on_pre_environment (read-only ClimateContext per ADR-0003 §3.3)
+    if ports_active:
+        assert rt is not None
+        rt.run_pre_environment(state, event_engine.last_ext_events, event_engine.last_climate_context)
+
     # 2. Environment regeneration & cap_clip_loss (+ conservative G1 trail diffusion & evap)
-    regen_total, cap_clip_loss = step_environment_kernel(
-        state.food,
-        state.k_base,
-        state.r_base,
-        state.passable,
-        m_r_map,
-        m_k_map,
-        state.k_eff,
-        state.r_eff,
-        state.tick,
-        cfg.season.amplitude,
-        cfg.season.period,
-        cfg.season.s_min,
-        cfg.season.epsilon,
-    )
+    if ports_active:
+        assert rt is not None
+        regen_total, cap_clip_loss = step_environment_kernel_ext(
+            state.food,
+            state.k_base,
+            state.r_base,
+            state.passable,
+            m_r_map,
+            m_k_map,
+            rt.ports.ext_r_mult,
+            rt.ports.ext_k_mult,
+            state.k_eff,
+            state.r_eff,
+            state.tick,
+            cfg.season.amplitude,
+            cfg.season.period,
+            cfg.season.s_min,
+            cfg.season.epsilon,
+        )
+    else:
+        regen_total, cap_clip_loss = step_environment_kernel(
+            state.food,
+            state.k_base,
+            state.r_base,
+            state.passable,
+            m_r_map,
+            m_k_map,
+            state.k_eff,
+            state.r_eff,
+            state.tick,
+            cfg.season.amplitude,
+            cfg.season.period,
+            cfg.season.s_min,
+            cfg.season.epsilon,
+        )
     if cfg.pheromones.enabled:
         step_trail_kernel(
             state.trail,
@@ -1199,7 +1416,17 @@ def step(
         max_tid = -1
         dec_bufs = _EMPTY_DECISION_BUFFERS
 
-    # 3. Age, metabolism, genetic load, starvation, Gompertz mortality (O(N) via alive_by_id!)
+    # HOOK 2: on_pre_metabolism
+    if ports_active:
+        assert rt is not None
+        rt.run_pre_metabolism(state)
+        met_ports = rt.ports.met
+        lc_bufs = rt.lifecycle_bufs
+    else:
+        met_ports = EMPTY_MET_PORTS
+        lc_bufs = EMPTY_LIFECYCLE_BUFS
+
+    # 3. Age, metabolism, genetic load, ext drain/hazard, starvation, Gompertz mortality (O(N) via alive_by_id!)
     (
         state.n_free,
         state.n_alive,
@@ -1207,10 +1434,13 @@ def step(
         deaths_starv,
         deaths_age,
         deaths_load,
+        deaths_ext,
         death_age_sum,
         metabolism_burn,
+        ext_energy_drain_total,
         death_loss,
         n_logged,
+        died_count,
     ) = _step_aging_and_metabolism_kernel(
         state.tick,
         state.agent_id,
@@ -1242,9 +1472,20 @@ def step(
         min_tid,
         max_tid,
         dec_bufs,
+        ports_active,
+        met_ports,
+        lc_bufs,
     )
 
-    # 4. Activation order + O(N) cell linked-list spatial index
+    # HOOK 3: on_post_metabolism (Phase 3 death cleanup + ext_mate_eligible before Phase 4b)
+    if ports_active:
+        assert rt is not None
+        rt.run_post_metabolism(state, died_count)
+        mate_elig_arr = rt.ports.ext_mate_eligible
+    else:
+        mate_elig_arr = EMPTY_MATE_ELIGIBLE
+
+    # 4. Activation order + O(N) cell linked-list spatial index (reset cell_head even when n_order == 0!)
     n_order = state.n_alive
     if n_order > 0:
         state.order_buf[:n_order] = state.alive_by_id[:n_order]
@@ -1259,8 +1500,10 @@ def step(
             state.cell_head,
             state.agent_next,
         )
+    else:
+        state.cell_head.fill(-1)
 
-    # 4b. Explicit sexual pair matching (O(N), G1 no-corner-cutting, SplitMix64)
+    # 4b. Explicit sexual pair matching (O(N), G1 no-corner-cutting, SplitMix64, ext_mate_eligible)
     if p.repro_sexual and n_order > 0:
         mate_pairs = sexual_matching_phase_kernel(
             state.order_buf,
@@ -1292,9 +1535,19 @@ def step(
             state.ibd_nodes,
             state.ibd_phi,
             p,
+            ports_active,
+            mate_elig_arr,
         )
     else:
         mate_pairs = 0
+
+    # HOOK 4: on_pre_actions (ext_harvest_mult / ext_move_cost_mult before Utility AI)
+    if ports_active:
+        assert rt is not None
+        rt.run_pre_actions(state)
+        act_ports = rt.ports.act
+    else:
+        act_ports = EMPTY_ACTION_PORTS
 
     # 5. Agent decisions & actions (5 actions, G1, P1b, SplitMix64, Sexual/IBD, Trail, Share, ENG-07)
     (
@@ -1318,6 +1571,7 @@ def step(
         share_loss,
         pool_full_hit,
         n_logged,
+        born_count,
     ) = _step_agents_kernel(
         state.order_buf,
         n_order,
@@ -1381,10 +1635,23 @@ def step(
         max_tid,
         dec_bufs,
         n_logged,
+        ports_active,
+        act_ports,
+        lc_bufs,
     )
 
     state._bookkeeping_n_alive = state.n_alive
     state._bookkeeping_next_agent_id = state.next_agent_id
+
+    # HOOK 5: on_post_actions (Phase 5 birth inheritance + post-move spatial interactions)
+    if ports_active:
+        assert rt is not None
+        rt.run_post_actions(state, born_count)
+        ext_food_inflow = rt.ports.food_inflow
+        ext_food_outflow = rt.ports.food_outflow
+    else:
+        ext_food_inflow = 0.0
+        ext_food_outflow = 0.0
 
     if decision_tracker is not None:
         decision_tracker.commit_tick(state, n_logged)
@@ -1395,6 +1662,8 @@ def step(
         harvested=harvested_food,
         cap_clip_loss=cap_clip_loss,
         shock_loss=shock_loss,
+        ext_inflow=ext_food_inflow,
+        ext_outflow=ext_food_outflow,
     )
     state.energy_ledger.record_tick(
         harvested_energy=harvested_energy,
@@ -1405,6 +1674,7 @@ def step(
         repro_overhead=repro_overhead,
         death_loss=death_loss,
         share_loss=share_loss,
+        ext_energy_drain=ext_energy_drain_total,
     )
 
     # 6–7. Single-pass @njit Stats & O(1) Chronicle
@@ -1441,6 +1711,8 @@ def step(
     )
     mean_energy = total_energy / state.n_alive if state.n_alive > 0 else 0.0
 
+    ext_metrics = rt.collect_all_metrics(state) if (ports_active and rt is not None) else {}
+
     stats = TickStats(
         tick=state.tick,
         n_alive=state.n_alive,
@@ -1448,6 +1720,8 @@ def step(
         deaths_starvation=deaths_starv,
         deaths_age=deaths_age,
         deaths_load=deaths_load,
+        deaths_ext=deaths_ext,
+        ext_energy_drain=ext_energy_drain_total,
         act_forage=act_forage,
         act_move=act_move,
         act_reproduce=act_reproduce,
@@ -1474,6 +1748,7 @@ def step(
         max_trail=max_trail,
         mean_genes=tuple(float(v) for v in g_means_arr) if (collect_gene_stats and state.n_alive > 0) else None,
         std_genes=tuple(float(v) for v in g_stds_arr) if (collect_gene_stats and state.n_alive > 0) else None,
+        ext_metrics=ext_metrics,
     )
 
     if chronicle is not None:

@@ -37,6 +37,16 @@ ROSTER_VERSION = 2
 FRAMES_MAGIC = b"GNF2"
 FRAMES_VERSION = 2
 
+EXT_REPLAY_MAGIC = b"GNE1"
+EXT_REPLAY_VERSION = 1
+
+_EXT_DTYPE_SPECS: dict[str, tuple[np.dtype, int]] = {
+    "f4": (np.dtype("<f4"), 4),
+    "u1": (np.dtype("u1"), 1),
+    "i4": (np.dtype("<i4"), 4),
+    "u2": (np.dtype("<u2"), 2),
+}
+
 FRAME_FLAG_HAS_K_EFF = 1 << 0
 FRAME_FLAG_HAS_CLIMATE_MAPS = 1 << 1
 FRAME_FLAG_HAS_TRAIL = 1 << 2
@@ -448,6 +458,114 @@ def decode_frames_bytes(raw: bytes | memoryview) -> dict[str, Any]:
     }
 
 
+def _normalize_ext_overlay_array(arr: np.ndarray, *, name: str) -> tuple[str, np.ndarray]:
+    """Normalize an extension overlay array to a supported Little-Endian GNE1 dtype."""
+    dt = np.dtype(arr.dtype)
+    if dt in (np.dtype(np.float32), np.dtype(np.float64)):
+        return "f4", np.ascontiguousarray(arr, dtype="<f4")
+    if dt == np.dtype(np.uint8) or dt == np.dtype(np.bool_):
+        return "u1", np.ascontiguousarray(arr, dtype="u1")
+    if dt == np.dtype(np.uint16):
+        return "u2", np.ascontiguousarray(arr, dtype="<u2")
+    if dt in (np.dtype(np.int8), np.dtype(np.int16), np.dtype(np.int32), np.dtype(np.int64)):
+        return "i4", np.ascontiguousarray(arr, dtype="<i4")
+    raise IncompatibleReplayError(f"Unsupported extension overlay dtype {dt!r} for layer {name!r}.")
+
+
+def _ext_frame_body_size(
+    c: int,
+    n_alive: int,
+    grid_specs: list[dict[str, str]],
+    agent_specs: list[dict[str, str]],
+) -> int:
+    """Compute exact 4-byte-aligned byte length of one encoded GNE1 frame."""
+    total = 8  # <iI (tick, n_alive)
+    for spec in grid_specs:
+        _, itemsize = _EXT_DTYPE_SPECS[spec["dtype"]]
+        nb = c * itemsize
+        total += nb + _pad4_len(nb)
+    if n_alive > 0:
+        for spec in agent_specs:
+            _, itemsize = _EXT_DTYPE_SPECS[spec["dtype"]]
+            nb = n_alive * itemsize
+            total += nb + _pad4_len(nb)
+    return total
+
+
+def decode_ext_replay_bytes(raw: bytes | memoryview) -> dict[str, Any]:
+    """Decode Little-Endian GNE1 sidecar extension replay bytes."""
+    mv = memoryview(raw)
+    if len(mv) < 28:
+        raise IncompatibleReplayError("Invalid GNE1 payload: shorter than 28-byte header.")
+    magic, ver, _flags, n_frames, w, h, catalog_len, _res = struct.unpack_from("<4sHHIIIII", mv, 0)
+    if magic != EXT_REPLAY_MAGIC:
+        raise IncompatibleReplayError(f"Invalid ext_replay magic {magic!r}, expected {EXT_REPLAY_MAGIC!r}.")
+    if ver != EXT_REPLAY_VERSION:
+        raise IncompatibleReplayError(f"Unsupported GNE1 version {ver}, expected {EXT_REPLAY_VERSION}.")
+
+    off = 28
+    cat_padded = catalog_len + _pad4_len(catalog_len)
+    if off + cat_padded > len(mv):
+        raise IncompatibleReplayError("Truncated GNE1 catalog JSON.")
+    catalog = json.loads(bytes(mv[off : off + catalog_len]).decode("utf-8"))
+    off += cat_padded
+
+    grid_specs: list[dict[str, str]] = list(catalog.get("grids", []))
+    agent_specs: list[dict[str, str]] = list(catalog.get("agents", []))
+    for spec in grid_specs + agent_specs:
+        if spec.get("dtype") not in _EXT_DTYPE_SPECS:
+            raise IncompatibleReplayError(f"Unsupported GNE1 layer dtype: {spec!r}")
+
+    idx_bytes = n_frames * 4
+    if off + 2 * idx_bytes > len(mv):
+        raise IncompatibleReplayError("Truncated GNE1 frame index table.")
+    frame_ticks = np.frombuffer(mv[off : off + idx_bytes], dtype="<i4").copy()
+    off += idx_bytes
+    frame_offsets = np.frombuffer(mv[off : off + idx_bytes], dtype="<u4").copy()
+    off += idx_bytes
+
+    c = int(w) * int(h)
+    frames: list[dict[str, Any]] = []
+    for k in range(n_frames):
+        foff = int(frame_offsets[k])
+        if foff % 4 != 0 or foff + 8 > len(mv):
+            raise IncompatibleReplayError(f"Invalid GNE1 frame offset {foff} for frame {k}.")
+        tick, n_alive = struct.unpack_from("<iI", mv, foff)
+        cur = foff + 8
+        grids: dict[str, np.ndarray] = {}
+        for spec in grid_specs:
+            dt, itemsize = _EXT_DTYPE_SPECS[spec["dtype"]]
+            nb = c * itemsize
+            if cur + nb > len(mv):
+                raise IncompatibleReplayError(f"Truncated GNE1 grid layer {spec['name']!r} at frame {k}.")
+            grids[spec["name"]] = np.frombuffer(mv[cur : cur + nb], dtype=dt).reshape((h, w)).copy()
+            cur += nb + _pad4_len(nb)
+
+        agents: dict[str, np.ndarray] = {}
+        for spec in agent_specs:
+            dt, itemsize = _EXT_DTYPE_SPECS[spec["dtype"]]
+            if n_alive == 0:
+                agents[spec["name"]] = np.empty(0, dtype=dt)
+                continue
+            nb = n_alive * itemsize
+            if cur + nb > len(mv):
+                raise IncompatibleReplayError(f"Truncated GNE1 agent layer {spec['name']!r} at frame {k}.")
+            agents[spec["name"]] = np.frombuffer(mv[cur : cur + nb], dtype=dt).copy()
+            cur += nb + _pad4_len(nb)
+
+        frames.append({"tick": int(tick), "n_alive": int(n_alive), "grids": grids, "agents": agents})
+
+    return {
+        "width": int(w),
+        "height": int(h),
+        "n_frames": int(n_frames),
+        "catalog": {"grids": grid_specs, "agents": agent_specs},
+        "frame_ticks": frame_ticks,
+        "frame_offsets": frame_offsets,
+        "frames": frames,
+    }
+
+
 def _frame_body_size(c: int, n_alive: int, fflags: int) -> int:
     """Compute exact 4-byte-aligned byte length of one encoded GNF2 frame."""
     n_grid_u16 = 1
@@ -534,6 +652,15 @@ class ReplayRecorder:
         # Spool temporary file for raw frame bodies (agent_id stored before final roster_idx remap)
         self._spool_path = self.replay_dir / ".frames.spool.tmp"
         self._spool_fh = open(self._spool_path, "wb")
+
+        # Optional ADR-0003 extension overlay sidecar spool (only populated if active extensions export overlays)
+        self._active_extensions_manifest: list[dict[str, Any]] | None = None
+        if state._ext_runtime is not None and state._ext_runtime.active:
+            self._active_extensions_manifest = state._ext_runtime.active_extensions_manifest()
+        self._ext_catalog: dict[str, list[dict[str, str]]] | None = None
+        self._ext_spool_path = self.replay_dir / ".ext_replay.spool.tmp"
+        self._ext_spool_fh: Any = None
+        self._ext_frame_metas: list[tuple[int, int]] = []  # (tick, n_alive)
 
         # Always capture initial start_tick frame + initial tracked roster entries
         if self.decision_tracker is not None:
@@ -761,6 +888,72 @@ class ReplayRecorder:
         self._frame_ticks.append(tick)
         self._frame_metas.append((tick, n_alive, fflags, ev_mask, season_s_t))
 
+        # Record optional ADR-0003 sidecar extension overlays (strictly aligned with GNF2 frame index)
+        if state._ext_runtime is not None and state._ext_runtime.active:
+            if self._active_extensions_manifest is None:
+                self._active_extensions_manifest = state._ext_runtime.active_extensions_manifest()
+            grid_ov, agent_ov = state._ext_runtime.collect_replay_overlays(state)
+            if self._ext_catalog is None and (grid_ov or agent_ov):
+                if len(self._frame_metas) > 1:
+                    raise ValueError(
+                        "Extension replay overlays must have a static schema starting from frame 0 "
+                        "(cannot appear mid-run and desync GNE1 from GNF2)."
+                    )
+                grid_specs: list[dict[str, str]] = []
+                for k, arr in grid_ov.items():
+                    if arr.shape != (self.height, self.width):
+                        raise ValueError(
+                            f"Extension grid overlay {k!r} shape {arr.shape} != ({self.height}, {self.width})."
+                        )
+                    dt_code, _ = _normalize_ext_overlay_array(arr, name=k)
+                    grid_specs.append({"name": k, "dtype": dt_code})
+                agent_specs: list[dict[str, str]] = []
+                for k, arr in agent_ov.items():
+                    if arr.ndim != 1 or arr.shape[0] != n_alive:
+                        raise ValueError(
+                            f"Extension agent overlay {k!r} shape {arr.shape} != ({n_alive},)."
+                        )
+                    dt_code, _ = _normalize_ext_overlay_array(arr, name=k)
+                    agent_specs.append({"name": k, "dtype": dt_code})
+                self._ext_catalog = {"grids": grid_specs, "agents": agent_specs}
+                self._ext_spool_fh = open(self._ext_spool_path, "wb")
+
+            if self._ext_catalog is not None and self._ext_spool_fh is not None:
+                ext_parts: list[bytes] = []
+                for spec in self._ext_catalog["grids"]:
+                    k = spec["name"]
+                    if k not in grid_ov:
+                        raise ValueError(f"Extension grid overlay {k!r} missing at tick {tick}.")
+                    arr = grid_ov[k]
+                    if arr.shape != (self.height, self.width):
+                        raise ValueError(
+                            f"Extension grid overlay {k!r} shape {arr.shape} != ({self.height}, {self.width})."
+                        )
+                    dt, _ = _EXT_DTYPE_SPECS[spec["dtype"]]
+                    raw_g = np.ascontiguousarray(arr, dtype=dt).tobytes()
+                    ext_parts.append(raw_g)
+                    pad_g = _pad4_bytes(len(raw_g))
+                    if pad_g:
+                        ext_parts.append(pad_g)
+                if n_alive > 0:
+                    for spec in self._ext_catalog["agents"]:
+                        k = spec["name"]
+                        if k not in agent_ov:
+                            raise ValueError(f"Extension agent overlay {k!r} missing at tick {tick}.")
+                        arr = agent_ov[k]
+                        if arr.ndim != 1 or arr.shape[0] != n_alive:
+                            raise ValueError(
+                                f"Extension agent overlay {k!r} shape {arr.shape} != ({n_alive},)."
+                            )
+                        dt, _ = _EXT_DTYPE_SPECS[spec["dtype"]]
+                        raw_a = np.ascontiguousarray(arr, dtype=dt).tobytes()
+                        ext_parts.append(raw_a)
+                        pad_a = _pad4_bytes(len(raw_a))
+                        if pad_a:
+                            ext_parts.append(pad_a)
+                self._ext_spool_fh.write(b"".join(ext_parts))
+                self._ext_frame_metas.append((tick, n_alive))
+
     def close(self, state: WorldState | None = None, event_engine: EventEngine | None = None) -> dict[str, Any]:
         """Finalize spool, remap agent_id -> sorted roster_idx, write GNR2/GNF2/ENG-07 & replay_meta.json."""
         if self._closed:
@@ -768,14 +961,16 @@ class ReplayRecorder:
             with open(meta_path, "r", encoding="utf-8") as f:
                 return json.load(f)
 
-        # Ensure final_tick is always recorded
-        if state is not None and int(state.tick) != self._last_recorded_tick:
-            self.record_frame(state, event_engine=event_engine, is_start_frame=False)
-
-        self._closed = True
-        self._spool_fh.close()
-
+        has_ext_replay = False
         try:
+            # Ensure final_tick is always recorded (inside try so spools always close/unlink on error)
+            if state is not None and int(state.tick) != self._last_recorded_tick:
+                self.record_frame(state, event_engine=event_engine, is_start_frame=False)
+
+            self._closed = True
+            self._spool_fh.close()
+            if self._ext_spool_fh is not None:
+                self._ext_spool_fh.close()
             # 1. Write sorted roster.bin.gz (GNR2)
             sorted_aids, roster_raw = encode_roster_bytes(self._roster_rows)
             with gzip.open(self.replay_dir / "roster.bin.gz", "wb", compresslevel=GZIP_COMPRESSLEVEL) as f:
@@ -841,9 +1036,75 @@ class ReplayRecorder:
 
                         tail_len = n_alive * 24 + _pad4_len(n_alive * 28)
                         f_out.write(spool_in.read(tail_len))
+
+            # 3b. Write optional ADR-0003 sidecar ext_replay.bin.gz (GNE1) without altering GNF2
+            if self._ext_catalog is not None and self._ext_frame_metas:
+                if len(self._ext_frame_metas) != len(self._frame_metas):
+                    raise IncompatibleReplayError(
+                        f"GNE1 ext_replay frame count ({len(self._ext_frame_metas)}) "
+                        f"!= GNF2 frame count ({len(self._frame_metas)})."
+                    )
+                cat_bytes = json.dumps(
+                    self._ext_catalog,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                    allow_nan=False,
+                ).encode("utf-8")
+                cat_pad = _pad4_bytes(len(cat_bytes))
+                n_ext_frames = len(self._ext_frame_metas)
+                ext_cur_off = 28 + len(cat_bytes) + len(cat_pad) + 8 * n_ext_frames
+                ext_offsets = np.empty(n_ext_frames, dtype="<u4")
+                ext_ticks = np.empty(n_ext_frames, dtype="<i4")
+                g_specs = self._ext_catalog["grids"]
+                a_specs = self._ext_catalog["agents"]
+                for k, (etick, en_alive) in enumerate(self._ext_frame_metas):
+                    if ext_cur_off > 0xFFFFFFFF:
+                        raise LargeReplayError(
+                            "Uncompressed GNE1 ext_replay exceeded 4 GB uint32 offset ceiling during close()."
+                        )
+                    ext_ticks[k] = etick
+                    ext_offsets[k] = ext_cur_off
+                    ext_cur_off += _ext_frame_body_size(c, en_alive, g_specs, a_specs)
+
+                with (
+                    open(self._ext_spool_path, "rb") as ext_in,
+                    gzip.open(
+                        self.replay_dir / "ext_replay.bin.gz", "wb", compresslevel=GZIP_COMPRESSLEVEL
+                    ) as ext_out,
+                ):
+                    ext_out.write(
+                        struct.pack(
+                            "<4sHHIIIII",
+                            EXT_REPLAY_MAGIC,
+                            EXT_REPLAY_VERSION,
+                            0,
+                            n_ext_frames,
+                            self.width,
+                            self.height,
+                            len(cat_bytes),
+                            0,
+                        )
+                    )
+                    ext_out.write(cat_bytes)
+                    if cat_pad:
+                        ext_out.write(cat_pad)
+                    ext_out.write(ext_ticks.tobytes())
+                    ext_out.write(ext_offsets.tobytes())
+                    for etick, en_alive in self._ext_frame_metas:
+                        ext_out.write(struct.pack("<iI", etick, en_alive))
+                        payload_len = _ext_frame_body_size(c, en_alive, g_specs, a_specs) - 8
+                        if payload_len > 0:
+                            ext_out.write(ext_in.read(payload_len))
+                has_ext_replay = True
         finally:
+            if not self._spool_fh.closed:
+                self._spool_fh.close()
+            if self._ext_spool_fh is not None and not self._ext_spool_fh.closed:
+                self._ext_spool_fh.close()
             if self._spool_path.exists():
                 self._spool_path.unlink()
+            if self._ext_spool_path.exists():
+                self._ext_spool_path.unlink()
 
         # 4. Write ENG-07 decisions log (always valid even when D == 0!)
         soa = self.decision_tracker.collect_soa() if self.decision_tracker is not None else empty_decisions_soa()
@@ -961,6 +1222,13 @@ class ReplayRecorder:
                 "decisions": dec_filename,
             },
         }
+        if state is not None and state._ext_runtime is not None and state._ext_runtime.active:
+            self._active_extensions_manifest = state._ext_runtime.active_extensions_manifest()
+        if self._active_extensions_manifest:
+            meta["active_extensions"] = self._active_extensions_manifest
+        if has_ext_replay and self._ext_catalog is not None:
+            meta["files"]["ext_replay"] = "ext_replay.bin.gz"
+            meta["ext_overlays"] = self._ext_catalog
         with open(self.replay_dir / "replay_meta.json", "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=2, ensure_ascii=False)
         return meta
@@ -1000,3 +1268,12 @@ class ReplayReader:
 
     def read_decisions(self) -> dict[str, np.ndarray]:
         return load_decision_log(self.run_dir)
+
+    def read_ext_replay(self) -> dict[str, Any] | None:
+        rel = self.meta.get("files", {}).get("ext_replay")
+        if not rel:
+            return None
+        path = self.replay_dir / rel
+        if not path.is_file():
+            return None
+        return decode_ext_replay_bytes(_read_maybe_gzip(path))

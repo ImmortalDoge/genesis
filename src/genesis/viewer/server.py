@@ -29,7 +29,7 @@ EXPLICIT_MIME_TYPES: dict[str, str] = {
     ".svg": "image/svg+xml",
 }
 
-ALLOWED_BIN_NAMES = frozenset({"static", "roster", "frames", "decisions"})
+ALLOWED_BIN_NAMES = frozenset({"static", "roster", "frames", "decisions", "ext_replay"})
 
 _INT_METRIC_COLS = frozenset(
     {
@@ -39,6 +39,7 @@ _INT_METRIC_COLS = frozenset(
         "deaths_starvation",
         "deaths_age",
         "deaths_load",
+        "deaths_ext",
         "act_forage",
         "act_move",
         "act_reproduce",
@@ -48,6 +49,18 @@ _INT_METRIC_COLS = frozenset(
         "death_age_sum",
         "active_lineages",
         "mate_pairs",
+        "ext_virology_n_active",
+        "ext_virology_n_latent",
+        "ext_virology_n_erv",
+        "ext_virology_env_cells_pos",
+        "ext_virology_cum_infections",
+        "ext_virology_cum_recoveries",
+        "ext_virology_cum_erv",
+        "ext_genetics_ext_fixed_lethal_loci",
+        "ext_genetics_ext_fixed_mild_loci",
+        "ext_genetics_ext_min_load_lethal",
+        "ext_genetics_ext_min_load_mild",
+        "ext_genetics_ext_min_load_total",
     }
 )
 

@@ -30,6 +30,7 @@ export const OUTCOME_NAMES = [
   "DIED_LOAD",
   "REPRODUCE_PARTNER",
   "SHARE",
+  "DIED_EXT",
 ];
 
 export const MOVE_REASON_NAMES = [

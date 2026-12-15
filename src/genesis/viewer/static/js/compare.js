@@ -93,10 +93,24 @@ export class CompareController {
       this.dom.warnBadge.classList.remove("hidden");
     } else {
       this.dom.btnToggleDiff.disabled = false;
+      const warnings = [];
       const seedA = srcA.meta.seeds?.map_seed;
       const seedB = srcB.meta.seeds?.map_seed;
       if (seedA !== seedB) {
-        this.dom.warnBadge.textContent = `Внимание: разные map_seed (${seedA} vs ${seedB})`;
+        warnings.push(`разные map_seed (${seedA} vs ${seedB})`);
+      }
+      const extKey = (m) => JSON.stringify(
+        (m.active_extensions || [])
+          .map((e) => ({ name: e.name, ext_id: e.ext_id, version: e.version, config_sha256: e.config_sha256 }))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      );
+      if (extKey(srcA.meta) !== extKey(srcB.meta)) {
+        const namesA = (srcA.meta.active_extensions || []).map((e) => e.name).join(",") || "none";
+        const namesB = (srcB.meta.active_extensions || []).map((e) => e.name).join(",") || "none";
+        warnings.push(`разные active_extensions (A: ${namesA} vs B: ${namesB})`);
+      }
+      if (warnings.length > 0) {
+        this.dom.warnBadge.textContent = `Внимание: ${warnings.join("; ")}`;
         this.dom.warnBadge.classList.remove("hidden");
       } else {
         this.dom.warnBadge.classList.add("hidden");

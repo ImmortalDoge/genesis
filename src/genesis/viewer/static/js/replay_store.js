@@ -6,6 +6,8 @@
 import {
   decodeDecisionsBin,
   decodeDecisionsJsonl,
+  decodeExtFrame,
+  decodeExtReplayIndex,
   decodeFramesIndex,
   decodeRoster,
   decodeSingleFrame,
@@ -35,6 +37,7 @@ export class ReplayDataSource extends SimulationDataSource {
     this._static = null;
     this._roster = null;
     this._framesIndex = null;
+    this._extReplayIndex = null;
     this._decisions = emptyDecisions();
     this._metrics = null;
     this._chronicle = [];
@@ -56,10 +59,14 @@ export class ReplayDataSource extends SimulationDataSource {
     const decIsJsonl = this._meta.decisions_format === "jsonl";
     const decUrl = decIsJsonl ? `${base}/decisions.jsonl` : `${base}/decisions.bin`;
 
-    const [staticBuf, rosterBuf, framesBuf, decResp, metricsResp, chronResp] = await Promise.all([
+    const hasExtReplay = Boolean(this._meta?.files?.ext_replay);
+    const [staticBuf, rosterBuf, framesBuf, extBuf, decResp, metricsResp, chronResp] = await Promise.all([
       fetch(`${base}/static.bin`).then((r) => { if (!r.ok) throw new Error(`static.bin: ${r.status}`); return r.arrayBuffer(); }),
       fetch(`${base}/roster.bin`).then((r) => { if (!r.ok) throw new Error(`roster.bin: ${r.status}`); return r.arrayBuffer(); }),
       fetch(`${base}/frames.bin`).then((r) => { if (!r.ok) throw new Error(`frames.bin: ${r.status}`); return r.arrayBuffer(); }),
+      hasExtReplay
+        ? fetch(`${base}/ext_replay.bin`).then((r) => (r.ok ? r.arrayBuffer() : null))
+        : Promise.resolve(null),
       fetch(decUrl),
       fetch(`${base}/metrics.json`),
       fetch(`${base}/chronicle.jsonl`),
@@ -68,6 +75,7 @@ export class ReplayDataSource extends SimulationDataSource {
     this._static = decodeStatic(staticBuf);
     this._roster = decodeRoster(rosterBuf);
     this._framesIndex = decodeFramesIndex(framesBuf);
+    this._extReplayIndex = extBuf ? decodeExtReplayIndex(extBuf) : null;
 
     if (decResp.ok) {
       if (decIsJsonl) {
@@ -148,6 +156,7 @@ export class ReplayDataSource extends SimulationDataSource {
   get chronicle() { return this._chronicle; }
   get trackedAgentIds() { return this._trackedIds; }
   get decisions() { return this._decisions; }
+  get extOverlays() { return this._extReplayIndex ? this._extReplayIndex.catalog : null; }
 
   getTickAt(frameIdx) {
     if (!this._framesIndex || frameIdx < 0 || frameIdx >= this._framesIndex.nFrames) return 0;
@@ -181,6 +190,19 @@ export class ReplayDataSource extends SimulationDataSource {
     let frame = this._frameCache.get(frameIdx);
     if (!frame) {
       frame = decodeSingleFrame(this._framesIndex, frameIdx);
+      if (this._extReplayIndex && frameIdx < this._extReplayIndex.nFrames) {
+        const extF = decodeExtFrame(this._extReplayIndex, frameIdx);
+        if (extF && extF.tick === frame.tick) {
+          frame.extGrids = extF.grids;
+          frame.extAgents = extF.agents;
+        } else {
+          frame.extGrids = null;
+          frame.extAgents = null;
+        }
+      } else {
+        frame.extGrids = null;
+        frame.extAgents = null;
+      }
       if (this._frameCache.size >= 64) {
         const firstKey = this._frameCache.keys().next().value;
         this._frameCache.delete(firstKey);

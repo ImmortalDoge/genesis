@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field, fields
@@ -16,7 +17,7 @@ VALID_WIND_DIRS = ("west", "east", "north", "south")
 VALID_WORLD_ARCHETYPES = ("natural", "isolated_island")
 VALID_SPAWN_MODES = ("multi_focus", "clustered", "dispersed")
 VALID_CLIMATE_MODES = ("tpc_moisture", "tpc", "uniform_asymmetric")
-VALID_EVENT_TYPES = ("drought", "blight", "climate_shift")
+VALID_EVENT_TYPES = ("drought", "blight", "climate_shift", "migration")
 VALID_CLIMATE_PROFILES = ("temperate", "arid", "cold", "lush")
 VALID_QUICK_SHOCKS = (
     "none",
@@ -57,6 +58,49 @@ def _check_unknown_keys(data: dict[str, Any], allowed: set[str] | frozenset[str]
 
 def _dataclass_field_names(cls: type[Any]) -> frozenset[str]:
     return frozenset(f.name for f in fields(cls))
+
+
+def _validate_region_spec(region: Any, ctx: str) -> None:
+    if not isinstance(region, dict):
+        raise ValueError(f"{ctx} must be a mapping.")
+    rkind = region.get("kind", "all")
+    if rkind == "all":
+        _check_unknown_keys(region, {"kind"}, ctx)
+    elif rkind == "circle":
+        _check_unknown_keys(region, {"kind", "cx", "cy", "radius"}, ctx)
+        for req in ("cx", "cy", "radius"):
+            if req not in region:
+                raise ValueError(f"{ctx} circle region missing required key {req!r}.")
+        if float(region["radius"]) < 0.0:
+            raise ValueError(f"{ctx} circle region radius must be >= 0.")
+    elif rkind == "rect":
+        _check_unknown_keys(region, {"kind", "x0", "x1", "y0", "y1"}, ctx)
+        for req in ("x0", "x1", "y0", "y1"):
+            if req not in region:
+                raise ValueError(f"{ctx} rect region missing required key {req!r}.")
+    elif rkind == "component":
+        _check_unknown_keys(region, {"kind", "target"}, ctx)
+        if "target" not in region:
+            raise ValueError(f"{ctx} component region missing required key 'target'.")
+        target = region["target"]
+        if isinstance(target, bool):
+            raise ValueError(f"{ctx} component target cannot be bool.")
+        if isinstance(target, str):
+            if target not in ("mainland", "island"):
+                raise ValueError(
+                    f"{ctx} component target string must be 'mainland' or 'island', got {target!r}."
+                )
+        elif isinstance(target, int):
+            if target < 1:
+                raise ValueError(f"{ctx} component target integer must be >= 1, got {target!r}.")
+        else:
+            raise ValueError(
+                f"{ctx} component target must be 'mainland', 'island', or int >= 1, got {type(target).__name__}."
+            )
+    else:
+        raise ValueError(
+            f"{ctx} unsupported region kind: {rkind!r}; expected 'all', 'circle', 'rect', or 'component'."
+        )
 
 
 @dataclass
@@ -589,8 +633,20 @@ class SimConfig:
     decision: DecisionConfig = field(default_factory=DecisionConfig)
     population: PopulationConfig = field(default_factory=PopulationConfig)
     events: list[EventSpec] = field(default_factory=list)
+    extensions: dict[str, dict[str, Any]] = field(default_factory=dict)
 
-    def validate(self) -> None:
+    def has_active_extensions(self) -> bool:
+        """Return True iff at least one configured extension has enabled=True."""
+        if not self.extensions:
+            return False
+        for raw in self.extensions.values():
+            if isinstance(raw, dict):
+                raw_en = raw.get("enabled", False)
+                if isinstance(raw_en, bool) and raw_en:
+                    return True
+        return False
+
+    def validate(self, *, validate_extensions: bool = True) -> None:
         """Validate all parameter invariants before running any simulation."""
         if int(self.sim_seed) < 0:
             raise ValueError(f"sim_seed must be >= 0, got {self.sim_seed!r}.")
@@ -771,35 +827,43 @@ class SimConfig:
         if self.horizon < 0:
             raise ValueError("horizon must be >= 0.")
 
+        # Validate ADR-0003 extensions section (if present) and build active map for event validation
+        active_ext_map: dict[str, tuple[Any, Any]] = {}
+        if validate_extensions and self.extensions:
+            from genesis.extensions.registry import REGISTRY
+
+            active_entries = REGISTRY.resolve_active_entries(self, validate_cross=True)
+            for ext_obj, ext_cfg in active_entries:
+                active_ext_map[ext_obj.name] = (ext_obj, ext_cfg)
+
         seen_event_ids: set[str] = set()
         for ev in self.events:
             if ev.id in seen_event_ids:
                 raise ValueError(f"Duplicate event id: {ev.id!r}.")
             seen_event_ids.add(ev.id)
-            if ev.type not in VALID_EVENT_TYPES:
-                raise ValueError(f"Unsupported event type: {ev.type!r}; expected one of {VALID_EVENT_TYPES}.")
             if ev.start_tick < 0:
                 raise ValueError(f"Event {ev.id!r} start_tick must be >= 0.")
-            if not isinstance(ev.region, dict):
-                raise ValueError(f"Event {ev.id!r} region must be a mapping.")
-            rkind = ev.region.get("kind", "all")
-            if rkind == "all":
-                _check_unknown_keys(ev.region, {"kind"}, f"event.{ev.id}.region")
-            elif rkind == "circle":
-                _check_unknown_keys(ev.region, {"kind", "cx", "cy", "radius"}, f"event.{ev.id}.region")
-                for req in ("cx", "cy", "radius"):
-                    if req not in ev.region:
-                        raise ValueError(f"Event {ev.id!r} circle region missing required key {req!r}.")
-                if float(ev.region["radius"]) < 0.0:
-                    raise ValueError(f"Event {ev.id!r} circle region radius must be >= 0.")
-            elif rkind == "rect":
-                _check_unknown_keys(ev.region, {"kind", "x0", "x1", "y0", "y1"}, f"event.{ev.id}.region")
-                for req in ("x0", "x1", "y0", "y1"):
-                    if req not in ev.region:
-                        raise ValueError(f"Event {ev.id!r} rect region missing required key {req!r}.")
-            else:
+            _validate_region_spec(ev.region, f"event.{ev.id}.region")
+
+            if ev.type.startswith("ext:"):
+                parts = ev.type.split(":")
+                if len(parts) != 3 or not parts[1] or not parts[2]:
+                    raise ValueError(
+                        f"Event {ev.id!r} extension type must match 'ext:<name>:<kind>', got {ev.type!r}."
+                    )
+                if validate_extensions:
+                    ext_name = parts[1]
+                    if ext_name not in active_ext_map:
+                        raise ValueError(
+                            f"Event {ev.id!r} targets extension {ext_name!r}, which is unknown or disabled."
+                        )
+                    ext_obj, ext_cfg = active_ext_map[ext_name]
+                    ext_obj.validate_event(ev, self, ext_cfg)
+                continue
+
+            if ev.type not in VALID_EVENT_TYPES:
                 raise ValueError(
-                    f"Event {ev.id!r} unsupported region kind: {rkind!r}; expected 'all', 'circle', or 'rect'."
+                    f"Unsupported event type: {ev.type!r}; expected one of {VALID_EVENT_TYPES} or 'ext:<name>:<kind>'."
                 )
             if ev.type == "drought":
                 _check_unknown_keys(ev.params, {"m_r", "m_K"}, f"event.{ev.id}.params")
@@ -812,6 +876,18 @@ class SimConfig:
                 frac = float(ev.params.get("destroy_fraction", 0.5))
                 if not (0.0 <= frac <= 1.0):
                     raise ValueError(f"Blight event {ev.id!r} destroy_fraction must be in [0, 1].")
+            if ev.type == "migration":
+                _check_unknown_keys(
+                    ev.params, {"target_region", "count", "only_healthy"}, f"event.{ev.id}.params"
+                )
+                if "target_region" not in ev.params:
+                    raise ValueError(f"Migration event {ev.id!r} missing required param 'target_region'.")
+                _validate_region_spec(ev.params["target_region"], f"event.{ev.id}.params.target_region")
+                cnt = ev.params.get("count", 0)
+                if isinstance(cnt, bool) or not isinstance(cnt, int) or cnt < 1:
+                    raise ValueError(f"Migration event {ev.id!r} count must be an integer >= 1.")
+                if "only_healthy" in ev.params and not isinstance(ev.params["only_healthy"], bool):
+                    raise ValueError(f"Migration event {ev.id!r} only_healthy must be bool.")
             if ev.type == "climate_shift":
                 allowed_cs_params = {
                     "delta_t",
@@ -837,14 +913,18 @@ class SimConfig:
                     )
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        # ADR-0003 §3.7: omit empty extensions key to preserve exact v0.2 config_hash_sha256()
+        if not self.extensions:
+            d.pop("extensions", None)
+        return d
 
     def config_hash_sha256(self) -> str:
         payload = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
         return hashlib.sha256(payload).hexdigest()
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> SimConfig:
+    def from_dict(cls, data: dict[str, Any], *, validate_extensions: bool = True) -> SimConfig:
         if not isinstance(data, dict):
             raise ValueError(f"Config root must be a mapping, got {type(data).__name__}.")
         tier = data.get("tier", "advanced")
@@ -917,6 +997,15 @@ class SimConfig:
             _check_unknown_keys(ev, ev_allowed, f"events[{i}]")
             events.append(EventSpec(**ev))
 
+        ext_raw = d.pop("extensions", {})
+        if ext_raw is None:
+            ext_raw = {}
+        if not isinstance(ext_raw, dict):
+            raise ValueError("extensions must be a mapping.")
+        extensions_cfg: dict[str, dict[str, Any]] = {
+            str(k): copy.deepcopy(v) if isinstance(v, dict) else v for k, v in ext_raw.items()
+        }
+
         cfg = cls(
             **d,
             geometry=geom_cfg,
@@ -932,8 +1021,9 @@ class SimConfig:
             decision=dec_cfg,
             population=pop_cfg,
             events=events,
+            extensions=extensions_cfg,
         )
-        cfg.validate()
+        cfg.validate(validate_extensions=validate_extensions)
         return cfg
 
     @classmethod

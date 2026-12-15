@@ -226,6 +226,18 @@ def export_handover_1_to_2(
             "alive_kinship_csr": "alive_kinship_csr.npz",
         },
     }
+    if state._ext_runtime is not None and state._ext_runtime.active:
+        meta["active_extensions"] = state._ext_runtime.active_extensions_manifest()
+        ext_handover_arrays: dict[str, np.ndarray] = {}
+        for ext, ext_cfg in state._ext_runtime.entries:
+            ext_state = state.extensions[ext.name]
+            exported = ext.export_handover(state, ext_state, ext_cfg)
+            for k, arr in exported.items():
+                ext_handover_arrays[f"ext__{ext.name}__{k}"] = arr
+        if ext_handover_arrays:
+            ext_npz = out_path / "extensions_handover.npz"
+            np.savez_compressed(ext_npz, **ext_handover_arrays)
+            meta["files"]["extensions_handover"] = "extensions_handover.npz"
     meta_path = out_path / "handover_meta.json"
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     return meta
