@@ -28,10 +28,14 @@ from genesis.experiments import (
     run_e10_pheromones,
     run_e11_aging_grandmother,
     run_e12_virology_island,
+    run_e13_large_red_queen,
     run_e13_red_queen_mhc,
+    run_e14_large_virulence,
     run_e14_virulence_tradeoff,
     run_e15_latency_seasonality,
+    run_e15_seasonality_sweep,
     run_e16_dfe_rescue,
+    run_e16_long_dfe_rescue,
     run_e17_mullers_ratchet,
     run_ext_benchmarks,
     run_isolated_island,
@@ -315,6 +319,34 @@ def _cmd_experiment(args: argparse.Namespace) -> None:
         rep = run_e16_dfe_rescue(out_dir, seeds=seeds, horizon=args.ticks or 2500, **kw)
     elif args.exp == "e17":
         rep = run_e17_mullers_ratchet(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
+    elif args.exp == "e13_large":
+        rep = run_e13_large_red_queen(
+            out_dir,
+            seeds=seeds,
+            horizon=args.ticks or 2000,
+            reseed_interval=args.reseed_interval,
+            reseed_count=args.reseed_count,
+            **kw,
+        )
+    elif args.exp == "e14_large":
+        rep = run_e14_large_virulence(
+            out_dir,
+            seeds=seeds,
+            horizon=args.ticks or 2000,
+            reseed_interval=args.reseed_interval,
+            reseed_count=args.reseed_count,
+            **kw,
+        )
+    elif args.exp == "e15_sweep":
+        rep = run_e15_seasonality_sweep(out_dir, seeds=seeds, horizon=args.ticks or 2000, **kw)
+    elif args.exp == "e16_long":
+        rep = run_e16_long_dfe_rescue(
+            out_dir,
+            seeds=seeds,
+            horizon=args.ticks or 4000,
+            branch_tick=args.branch_tick or 2800,
+            **kw,
+        )
     else:
         raise ValueError(f"Unknown experiment: {args.exp}")
     print(json.dumps(rep, indent=2, ensure_ascii=False))
@@ -510,12 +542,19 @@ def main(argv: list[str] | None = None) -> None:
             "e15",
             "e16",
             "e17",
+            "e13_large",
+            "e14_large",
+            "e15_sweep",
+            "e16_long",
         ],
     )
     p_exp.add_argument("--out", type=str, required=True)
     p_exp.add_argument("--n-seeds", type=int, default=None)
     p_exp.add_argument("--seed-start", type=int, default=0)
     p_exp.add_argument("--ticks", type=int, default=None)
+    p_exp.add_argument("--branch-tick", type=int, default=None)
+    p_exp.add_argument("--reseed-interval", type=int, default=None)
+    p_exp.add_argument("--reseed-count", type=int, default=15)
     p_exp.add_argument("--delta-t", type=float, default=6.0)
     p_exp.add_argument("--delta-m", type=float, default=0.0)
     p_exp.add_argument("--format", type=str, choices=VALID_TABLE_FORMATS, default=None)
