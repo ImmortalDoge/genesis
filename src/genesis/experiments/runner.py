@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import copy
 import json
-import os
-import time
 import warnings
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Sequence, TypeVar
+from typing import Any, Sequence
 
 from genesis import MODEL_ID, SCHEMA_VERSION, SEMANTICS_VERSION
 from genesis.analytics import validate_table_format, write_table_artifacts
@@ -26,116 +23,34 @@ from genesis.core.engine import step
 from genesis.core.state import WorldState, build_kernel_params, create_initial_state
 from genesis.events import EventEngine
 from genesis.experiments.stats import compare_active_extensions
+from genesis.platform.runner import (
+    _EST_WORKER_RAM_MB,
+    SeriesRunner as _PlatformSeriesRunner,
+    _worker_process_init,
+    compute_safe_workers,
+)
 from genesis.replay import ReplayRecorder
 from genesis.settings import load_lab_settings
 from genesis.storage import (
     METRICS_COLUMNS,
     build_run_manifest,
     extract_metrics_row,
-    get_git_commit,
     load_snapshot,
     save_json,
     save_snapshot,
 )
 
-T_In = TypeVar("T_In")
-T_Out = TypeVar("T_Out")
-
-# Resource-bounded multiprocessing defaults (<= 80% CPU, <= 8 GB RAM)
-_EST_WORKER_RAM_MB = 650.0
-
-
-def compute_safe_workers(
-    cpu_frac: float = 0.8,
-    max_ram_gb: float = 8.0,
-    n_workers: int | None = None,
-) -> int:
-    """Compute worker count bounded by both CPU fraction and total RAM budget."""
-    cpus = os.cpu_count() or 2
-    max_by_cpu = max(1, int(cpus * cpu_frac))
-    max_by_ram = max(1, int((max_ram_gb * 1024.0) // _EST_WORKER_RAM_MB))
-    cap = min(max_by_cpu, max_by_ram)
-    if n_workers is not None:
-        return max(1, min(n_workers, cap))
-    return cap
-
-
-def _worker_process_init() -> None:
-    """Limit per-worker threads and lower scheduling priority to keep host responsive."""
-    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
-        os.environ[var] = "1"
-    try:
-        os.nice(5)
-    except OSError:
-        pass
-
 
 @dataclass
-class SeriesRunner:
-    """Reusable resource-bounded experiment runner with raw table & manifest persistence (ENG-05)."""
+class SeriesRunner(_PlatformSeriesRunner):
+    """Epoch 1 SeriesRunner built on `genesis.platform.runner.SeriesRunner`."""
 
-    out_dir: str | Path
-    cpu_frac: float = 0.8
-    max_ram_gb: float = 8.0
-    n_workers: int | None = None
-    table_format: str | None = None
+    model_id: str | None = MODEL_ID
+    schema_version: str | None = SCHEMA_VERSION
+    semantics_version: str | None = SEMANTICS_VERSION
 
-    def __post_init__(self) -> None:
-        if self.table_format is None:
-            self.table_format = load_lab_settings().tools.table_format
-        validate_table_format(self.table_format)
-        self.out_path = Path(self.out_dir)
-        self.out_path.mkdir(parents=True, exist_ok=True)
-        self.effective_workers = compute_safe_workers(
-            cpu_frac=self.cpu_frac,
-            max_ram_gb=self.max_ram_gb,
-            n_workers=self.n_workers,
-        )
-
-    def map(
-        self,
-        worker_fn: Callable[[T_In], T_Out],
-        tasks: Sequence[T_In],
-    ) -> tuple[list[T_Out], float]:
-        """Execute `worker_fn` across `tasks` in a bounded process pool and return (results, elapsed_sec)."""
-        t0 = time.perf_counter()
-        if not tasks:
-            return [], 0.0
-        if self.effective_workers == 1 or len(tasks) == 1:
-            res = [worker_fn(t) for t in tasks]
-        else:
-            with ProcessPoolExecutor(
-                max_workers=self.effective_workers,
-                initializer=_worker_process_init,
-            ) as ex:
-                res = list(ex.map(worker_fn, tasks))
-        return res, time.perf_counter() - t0
-
-    def save_raw_table(
-        self,
-        rows: Sequence[dict[str, Any]],
-        stem: str = "runs",
-        fieldnames: Sequence[str] | None = None,
-    ) -> dict[str, str]:
-        """Persist raw per-run series table in CSV (default) and/or Parquet (zstd) per C4."""
-        return write_table_artifacts(
-            rows=rows,
-            out_dir=self.out_path,
-            stem=stem,
-            fmt=self.table_format,
-            fieldnames=fieldnames,
-        )
-
-    def save_manifest(self, report: dict[str, Any]) -> Path:
-        """Enrich report with standard provenance fields and write `series_manifest.json`."""
-        report.setdefault("schema_version", SCHEMA_VERSION)
-        report.setdefault("semantics_version", SEMANTICS_VERSION)
-        report.setdefault("model_id", MODEL_ID)
-        report.setdefault("git_commit", get_git_commit())
-        report.setdefault("n_workers", self.effective_workers)
-        manifest_path = self.out_path / "series_manifest.json"
-        save_json(report, manifest_path)
-        return manifest_path
+    def _resolve_default_table_format(self) -> str:
+        return load_lab_settings().tools.table_format
 
 
 def execute_single_run(

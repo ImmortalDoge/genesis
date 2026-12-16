@@ -3,17 +3,11 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import json
-import platform
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any, Sequence
 
-import numba
 import numpy as np
-import scipy
 
 from genesis import MODEL_ID, SCHEMA_VERSION, SEMANTICS_VERSION
 from genesis.config import SimConfig
@@ -27,6 +21,12 @@ from genesis.core.state import (
     WorldState,
     compute_state_hash,
     rebuild_bookkeeping,
+)
+from genesis.platform.manifests import (
+    file_sha256,
+    get_git_commit,
+    runtime_env_info,
+    save_json,
 )
 
 
@@ -370,39 +370,6 @@ def load_snapshot(prefix: str | Path) -> WorldState:
     return state
 
 
-def get_git_commit() -> str:
-    try:
-        out = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        return out or "unknown"
-    except Exception:
-        return "not-a-git-repo"
-
-
-def file_sha256(path: str | Path) -> str | None:
-    p = Path(path)
-    if not p.is_file():
-        return None
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def runtime_env_info() -> dict[str, str]:
-    return {
-        "python": platform.python_version(),
-        "numpy": np.__version__,
-        "numba": numba.__version__,
-        "scipy": scipy.__version__,
-        "platform": f"{sys.platform}-{platform.machine()}",
-    }
-
-
 def build_run_manifest(
     experiment_id: str,
     branch_name: str,
@@ -463,12 +430,6 @@ def build_run_manifest(
         tmp_rt = ExtensionRuntime(entries=entries, height=1, width=1, cap=1)
         manifest["active_extensions"] = tmp_rt.active_extensions_manifest()
     return manifest
-
-
-def save_json(data: dict[str, Any], path: str | Path) -> None:
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
 
 
 METRICS_COLUMNS: tuple[str, ...] = (
