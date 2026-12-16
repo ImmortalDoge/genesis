@@ -1,8 +1,8 @@
-# Genesis — Epoch 1 (`v0.2`)
+# Genesis — Epoch 1 (`v0.3`)
 
-Headless deterministic artificial-life & spatial-ecology simulation core (`schema_version = 2.0`, `semantics_version = 2.0`, `replay_format_version = 2.0`) with closed food/energy ledgers (incl. `share_loss`), Numba `@njit(fastmath=False, parallel=False, cache=True)` SoA kernels, **`G1` Octile + √2 + no-corner-cutting** geometry, **`ENG-08` `SeedSequence.spawn(5)` + stateless per-agent `SplitMix64` + `P1b`**, 5-axis continuous genome (`vision`, `storage`, `mobility`, `repro_strategy`, `sociality`) + `2` neutral markers + `temperament`, sexual pair matching (`O(N)` spatial index, Allee effect, `avoid_close_kin`), flat `PedigreeTable` + exact `@njit` tabular IBD ($F, r$) + 64-bit diploid recessive genetic load (*genetic purging*), conservative `G1` pheromone proto-roads, `ACTION_SHARE` kin altruism (Hamilton's rule), 3-phase aging with experience & grandmother compensators, compact binary `replay v2.0` (`GNS2/GNR2/GNF2/GND2`), `Handover 1→2` sparse CSR export, and a 100% offline HTML5 Canvas/vector web viewer (`genesis view`).
+Headless deterministic artificial-life & spatial-ecology simulation core (`schema_version = 2.0`, `semantics_version = 2.0`, `replay_format_version = 2.0` + `GNE1` extension replay) with closed food/energy ledgers (incl. `share_loss` and extension flows), Numba `@njit(fastmath=False, parallel=False, cache=True)` SoA kernels, **`G1` Octile + √2 + no-corner-cutting** geometry, **`ENG-08` `SeedSequence.spawn(5)` + stateless per-agent `SplitMix64` + `P1b`**, 5-axis continuous genome (`vision`, `storage`, `mobility`, `repro_strategy`, `sociality`) + `2` neutral markers + `temperament`, sexual pair matching (`O(N)` spatial index, Allee effect, `avoid_close_kin`), flat `PedigreeTable` + exact `@njit` tabular IBD ($F, r$) + 64-bit diploid recessive genetic load (*genetic purging*), conservative `G1` pheromone proto-roads, `ACTION_SHARE` kin altruism (Hamilton's rule), 3-phase aging with experience & grandmother compensators, **`ADR-0003` phase extension kernel (`genesis.extensions`)** with built-in **`virology`** (diploid 64-bit MHC, 2D within-host dynamics, environmental virions, antigenic drift & virulence evolution, latency/ERV) and **`genetics_ext`** (128-bit 2-class DFE: *Purging*, *Meltdown*, *Muller's Ratchet*, *Genetic Rescue*), compact binary `replay v2.0` (`GNS2/GNR2/GNF2/GND2` + `GNE1`), `Handover 1→2` sparse CSR export, and a 100% offline HTML5 Canvas/vector web viewer (`genesis view`).
 
-See the [Documentation Index](docs/README.md) — including [SIMULATION_REFERENCE.md](docs/SIMULATION_REFERENCE.md), [epoch1-v0.2-spec.md](docs/specs/epoch1-v0.2-spec.md), [ADR-0002](docs/adr/0002-geometry-and-v02-architecture.md), [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md), and the [Scientific Reports](docs/reports/README.md) — for architecture, formulas, design specifications, and experiment results.
+See the [Documentation Index](docs/README.md) — including [SIMULATION_REFERENCE.md](docs/SIMULATION_REFERENCE.md), [EPOCH_ROADMAP.md](docs/EPOCH_ROADMAP.md), [ADR-0003](docs/adr/0003-extension-kernel-architecture.md), [ADR-0002](docs/adr/0002-geometry-and-v02-architecture.md), [ADR-0001](docs/adr/0001-simulation-engine-and-technology-stack.md), and the [Scientific Reports](docs/reports/README.md) — for architecture, formulas, design specifications, and experiment results (`E1–E17`).
 
 ## Quickstart
 
@@ -14,6 +14,7 @@ python3 -m venv .venv
 
 .venv/bin/pytest -v
 .venv/bin/genesis benchmark --ticks 60 --n-seeds 5
+.venv/bin/genesis benchmark --extensions --ticks 40 --n-seeds 5
 .venv/bin/genesis map-preview --config configs/advanced_isolated_island.yaml --delta-t 6.0 --out runs/map_preview.png
 
 # Record a compact offline replay (stride=1 default, stratified ENG-07 tracking):
@@ -37,5 +38,6 @@ python3 -m venv .venv
 
 .venv/bin/genesis plot runs/demo
 .venv/bin/genesis experiment e8 --out runs/e8 --n-seeds 10
+.venv/bin/genesis experiment e12 --out runs/e12 --n-seeds 10
 .venv/bin/genesis handover --snapshot runs/demo/snapshots/tick_000300 --out runs/handover_1_to_2
 ```

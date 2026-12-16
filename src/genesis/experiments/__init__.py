@@ -36,6 +36,12 @@ from genesis.experiments.stats import (
     within_run_permutation_p,
 )
 from genesis.experiments.v01b_studies import run_climate_ab, run_isolated_island
+from genesis.experiments.v03_followup import (
+    run_e13_large_red_queen,
+    run_e14_large_virulence,
+    run_e15_seasonality_sweep,
+    run_e16_long_dfe_rescue,
+)
 
 __all__ = [
     "SeriesRunner",
@@ -64,10 +70,14 @@ __all__ = [
     "run_e10_pheromones",
     "run_e11_aging_grandmother",
     "run_e12_virology_island",
+    "run_e13_large_red_queen",
     "run_e13_red_queen_mhc",
+    "run_e14_large_virulence",
     "run_e14_virulence_tradeoff",
     "run_e15_latency_seasonality",
+    "run_e15_seasonality_sweep",
     "run_e16_dfe_rescue",
+    "run_e16_long_dfe_rescue",
     "run_e17_mullers_ratchet",
     "run_ext_benchmarks",
     "run_isolated_island",
