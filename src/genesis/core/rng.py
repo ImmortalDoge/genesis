@@ -7,6 +7,12 @@ import math
 import numba as nb
 import numpy as np
 
+from genesis.platform.rng import (
+    rng_states_from_json_strings as _platform_rng_states_from_json_strings,
+    rng_states_to_json_strings,
+    spawn_xoshiro_streams,
+)
+
 # 5 global xoshiro256** streams initialized via SeedSequence(sim_seed).spawn(5)
 RNG_ENV = 0
 RNG_EVENTS = 1
@@ -51,34 +57,12 @@ _TWO_PI = 2.0 * math.pi
 
 def init_rng_streams(sim_seed: int) -> np.ndarray:
     """Initialize 5 independent xoshiro256** streams via SeedSequence.spawn(5)."""
-    if int(sim_seed) < 0:
-        raise ValueError(f"sim_seed must be >= 0, got {sim_seed!r}.")
-    root = np.random.SeedSequence(int(sim_seed))
-    children = root.spawn(NUM_RNG_STREAMS)
-    states = np.empty((NUM_RNG_STREAMS, 4), dtype=np.uint64)
-    for i, child in enumerate(children):
-        s = child.generate_state(4, dtype=np.uint64)
-        # Guard against impossible all-zero xoshiro state
-        if not np.any(s):
-            s[0] = np.uint64(1)
-        states[i] = s
-    return states
-
-
-def rng_states_to_json_strings(states: np.ndarray) -> list[list[str]]:
-    """Serialize uint64 RNG states as decimal strings (safe beyond 2^53 in JSON)."""
-    return [[str(int(states[i, j])) for j in range(4)] for i in range(NUM_RNG_STREAMS)]
+    return spawn_xoshiro_streams(sim_seed, NUM_RNG_STREAMS)
 
 
 def rng_states_from_json_strings(raw: list[list[str]]) -> np.ndarray:
     """Deserialize uint64 RNG states from decimal strings."""
-    if len(raw) != NUM_RNG_STREAMS:
-        raise ValueError(f"Expected {NUM_RNG_STREAMS} RNG streams, got {len(raw)}.")
-    states = np.empty((NUM_RNG_STREAMS, 4), dtype=np.uint64)
-    for i in range(NUM_RNG_STREAMS):
-        for j in range(4):
-            states[i, j] = np.uint64(int(raw[i][j]))
-    return states
+    return _platform_rng_states_from_json_strings(raw, expected_streams=NUM_RNG_STREAMS)
 
 
 @nb.njit(fastmath=False, parallel=False, cache=True)

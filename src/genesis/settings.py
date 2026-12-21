@@ -11,11 +11,12 @@ import yaml
 
 from genesis.analytics import VALID_TABLE_FORMATS, has_duckdb, has_polars
 from genesis.core.decision_log import VALID_DECISIONS_FORMATS, parse_track_auto
-
-VALID_SQL_ENGINES: tuple[str, ...] = ("duckdb", "disabled")
-LOCAL_LAB_SETTINGS_PATH = Path("configs/lab_settings.local.yaml")
-DEFAULT_LAB_SETTINGS_PATH = Path("configs/lab_settings.yaml")
-ENV_LAB_SETTINGS_PATH = "GENESIS_SETTINGS"
+from genesis.platform.settings import (
+    DEFAULT_LAB_SETTINGS_PATH,
+    ENV_LAB_SETTINGS_PATH,
+    LOCAL_LAB_SETTINGS_PATH,
+    VALID_SQL_ENGINES,
+)
 
 
 def _reject_unknown_keys(data: dict[str, Any], allowed: frozenset[str], ctx: str) -> None:

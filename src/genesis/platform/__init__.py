@@ -1,0 +1,106 @@
+"""Genesis shared scientific laboratory platform (`genesis.platform`).
+
+Strictly decoupled from Epoch 1 (`genesis.core`, `genesis.worldgen`, `genesis.extensions`,
+`genesis.replay`, `genesis.viewer`) so that independent epoch kernels (Epoch 1, Epoch 2,
+Epoch 5, etc.) share one proven stack for parallel series execution, CSV/Parquet/DuckDB
+storage, statistical testing, deterministic PRNG seeding, and provenance manifests.
+"""
+
+from genesis.platform.analytics import (
+    VALID_TABLE_FORMATS,
+    duckdb_session,
+    has_duckdb,
+    has_polars,
+    query_parquet_duckdb,
+    read_table,
+    validate_table_format,
+    write_table_artifacts,
+    write_table_csv,
+    write_table_parquet,
+)
+from genesis.platform.manifests import (
+    build_manifest,
+    canonical_config_hash,
+    file_sha256,
+    get_git_commit,
+    runtime_env_info,
+    save_json,
+)
+from genesis.platform.rng import (
+    rng_states_from_json_strings,
+    rng_states_to_json_strings,
+    spawn_numpy_rngs,
+    spawn_xoshiro_streams,
+    splitmix64_u64,
+)
+from genesis.platform.runner import SeriesRunner, compute_safe_workers
+from genesis.platform.settings import (
+    DEFAULT_LAB_SETTINGS_PATH,
+    ENV_LAB_SETTINGS_PATH,
+    LOCAL_LAB_SETTINGS_PATH,
+    VALID_SQL_ENGINES,
+    PlatformSettings,
+    PlatformToolsSettings,
+    load_platform_settings,
+    platform_capabilities,
+)
+from genesis.platform.stats import (
+    bootstrap_ci,
+    bootstrap_ci_json,
+    compute_recovery_time,
+    holm_bonferroni,
+    holm_summary,
+    kaplan_meier_median,
+    mcnemar_exact,
+    neutral_vs_half_test,
+    paired_diffs,
+    paired_wilcoxon_summary,
+    tost_equivalence,
+    within_run_permutation_p,
+)
+
+__all__ = [
+    "DEFAULT_LAB_SETTINGS_PATH",
+    "ENV_LAB_SETTINGS_PATH",
+    "LOCAL_LAB_SETTINGS_PATH",
+    "PlatformSettings",
+    "PlatformToolsSettings",
+    "SeriesRunner",
+    "VALID_SQL_ENGINES",
+    "VALID_TABLE_FORMATS",
+    "bootstrap_ci",
+    "bootstrap_ci_json",
+    "build_manifest",
+    "canonical_config_hash",
+    "compute_recovery_time",
+    "compute_safe_workers",
+    "duckdb_session",
+    "file_sha256",
+    "get_git_commit",
+    "has_duckdb",
+    "has_polars",
+    "holm_bonferroni",
+    "holm_summary",
+    "kaplan_meier_median",
+    "load_platform_settings",
+    "mcnemar_exact",
+    "neutral_vs_half_test",
+    "paired_diffs",
+    "paired_wilcoxon_summary",
+    "platform_capabilities",
+    "query_parquet_duckdb",
+    "read_table",
+    "rng_states_from_json_strings",
+    "rng_states_to_json_strings",
+    "runtime_env_info",
+    "save_json",
+    "spawn_numpy_rngs",
+    "spawn_xoshiro_streams",
+    "splitmix64_u64",
+    "tost_equivalence",
+    "validate_table_format",
+    "within_run_permutation_p",
+    "write_table_artifacts",
+    "write_table_csv",
+    "write_table_parquet",
+]
